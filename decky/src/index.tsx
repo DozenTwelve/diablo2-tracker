@@ -95,7 +95,7 @@ function Content() {
       </PanelSectionRow>
       {info.running && (
         <PanelSectionRow>
-          <ButtonItem layout="below" onClick={() => stop().then(status).then(setInfo, (e) => toast(String(e)))}>
+          <ButtonItem layout="below" onClick={() => stop().then(() => status()).then(setInfo, (e) => toast(String(e)))}>
             {TEXT.stop}
           </ButtonItem>
         </PanelSectionRow>

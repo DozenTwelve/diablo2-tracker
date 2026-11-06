@@ -101,10 +101,10 @@ tracker can also do what the web page can't:
   items and all, after a backup. Its list of `TRASH` copies has item tooltips; untick a copy as "not junk" and
   organizing keeps that copy (just that one) in `DUP` from then on.
 - **Loadouts.** On a main character's page, save what it and its mercenary wear and the charms in its inventory
-  under a name. The page shows where every piece of a loadout is now (on it, a mule, the shared stash, another
-  main). Put a loadout on in one checked write: the pieces come from the mules, the shared stash or other mains
-  (untick one to leave it where it is), and what comes off goes into the mules as organizing puts it. Quest items
-  never move. Loadout pieces count as kept: never `TRASH`, never cleaned.
+  under a name, and overwrite a saved one later with what they wear then. The page shows where every piece of a
+  loadout is now (on it, a mule, the shared stash, another main). Put a loadout on in one checked write: the pieces
+  come from the mules, the shared stash or other mains (untick one to leave it where it is), and what comes off goes
+  into the mules as organizing puts it. Quest items never move. Loadout pieces count as kept: never `TRASH`, never cleaned.
 - **Backups.** Every write backs up the save folder first. The Organize page lists the backups with buttons to
   restore or delete them; the newest 10 and the oldest are kept, and so are interrupted ones and those from older
   plugin versions. A restore backs up the folder first too, so it can be undone.

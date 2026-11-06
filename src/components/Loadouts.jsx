@@ -285,12 +285,12 @@ function Apply({ loadout, saveData, roles, keep, onWritten, lang, children }) {
 }
 
 // A main character's loadouts on its page (the Deck only: the plugin keeps them): save what it wears now under a
-// name, rename, delete, see where every piece is, and put one on.
+// name, save it again from what it wears now, rename, delete, see where every piece is, and put one on.
 export default function Loadouts({ owner, saveData, keep, onWritten, lang }) {
   const [roles] = useStoredState("roles", {});
   const [doc, setDoc] = useState(null); // { loadouts } as the plugin keeps it
   const [name, setName] = useState("");
-  const [state, setState] = useState({}); // { error, busy, confirm: { id, at }, renaming: { id, name } }
+  const [state, setState] = useState({}); // { error, busy, confirm: { id, at, kind: "delete" | "overwrite" }, renaming: { id, name } }
   useEffect(() => {
     deckLoadouts().then(setDoc, (e) => setState({ error: e.message ?? String(e) }));
   }, []);
@@ -405,19 +405,24 @@ export default function Loadouts({ owner, saveData, keep, onWritten, lang }) {
                 </button>
                 {state.confirm?.id === l.id ? (
                   <ConfirmButton
-                    warn={t("deleteLoadoutWarn", lang)}
+                    warn={t(state.confirm.kind === "overwrite" ? "overwriteLoadoutWarn" : "deleteLoadoutWarn", lang)}
                     at={state.confirm.at}
                     busy={state.busy}
-                    onConfirm={() => update(l.id, () => [])}
+                    onConfirm={() => (state.confirm.kind === "overwrite" ? resave(l) : update(l.id, () => []))}
                     onCancel={() => setState({})}
                     lang={lang}
                   >
-                    {t("confirmDeleteBackup", lang)}
+                    {t(state.confirm.kind === "overwrite" ? "confirmOverwriteLoadout" : "confirmDeleteBackup", lang)}
                   </ConfirmButton>
                 ) : (
-                  <button className="text-sm gothic-text-muted" onClick={() => setState({ confirm: { id: l.id, at: Date.now() } })}>
-                    {t("deleteBackup", lang)}
-                  </button>
+                  <>
+                    <button className="text-sm gothic-text-muted" onClick={() => setState({ confirm: { id: l.id, at: Date.now(), kind: "overwrite" } })}>
+                      {t("overwriteLoadout", lang)}
+                    </button>
+                    <button className="text-sm gothic-text-muted" onClick={() => setState({ confirm: { id: l.id, at: Date.now(), kind: "delete" } })}>
+                      {t("deleteBackup", lang)}
+                    </button>
+                  </>
                 )}
               </>
             )}

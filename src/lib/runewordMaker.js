@@ -48,11 +48,12 @@ const countsOf = (codes) => {
   return out;
 };
 
-// records: one mode's items (parseSaves); larzuk: names of that mode's characters who can still get Larzuk's
+// all: one mode's items (parseSaves); larzuk: names of that mode's characters who can still get Larzuk's
 // socket. Per runeword: its recipe as [{ code, need, have }] (each rune once), how many runes are short, and the
 // bases that fit by kind (fitOf); a cube base only when the loose runes and gems also cover its socket recipe.
-// Only loose runes and gems count, not socketed ones.
-export function runewordOptions(records, larzuk = []) {
+// Only loose runes and gems count, not socketed ones. What an Iron Golem was made from can't be had back.
+export function runewordOptions(all, larzuk = []) {
+  const records = all.filter((r) => r.place !== "golem");
   const loose = new Map(); // code -> count; only rune and gem codes are looked up
   for (const r of records) if (r.place !== "socketed") loose.set(r.code, (loose.get(r.code) ?? 0) + r.count);
   const covered = (codes) => [...countsOf(codes)].every(([code, n]) => (loose.get(code) ?? 0) >= n);

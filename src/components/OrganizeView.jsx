@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { codeOfNumber, idOf, keyOf, labelOf } from "../lib/gameData";
-import { deckBackups, deckSaveFiles, deleteDeckBackup, dismissDeckInterrupted, hashes, onDeck, restoreDeck, toBase64, writeDeck } from "../lib/deck";
+import { deckBackups, deckInterrupted, deckSaveFiles, deleteDeckBackup, dismissDeckInterrupted, hashes, onDeck, restoreDeck, toBase64, writeDeck } from "../lib/deck";
 import { roleOf } from "../lib/inventory";
 import { LOCALES, t } from "../lib/i18n";
 import { SKILL } from "../lib/links";
-import { byMuleName, filesOfCharacter, isJunk, muleTimes, organizeFiles, trashMules } from "../lib/organize";
+import { byMuleName, filesOfCharacter, isJunk, muleTimes, organizeFiles, roundTrips, trashMules } from "../lib/organize";
 import { modeLabel, modeOfCharacter, modeOfStash } from "../lib/modes";
 import { loadParser, recordOf, saveFolder, statsOf } from "../lib/parseSaves";
 import { describeStats } from "../lib/stats";
@@ -52,8 +52,9 @@ export default function OrganizeView({ rawFiles, picker, onWritten, keep, setKee
   const [wasm, setWasm] = useState(null);
   const [mode, setMode] = useState(null);
   // confirm: { name, action: "restore" | "delete", at } a backup button pressed once, or { action: "trash", at }
-  const [state, setState] = useState({}); // { plan, remove, error, busy, backup, downloaded, readError, confirm, restored, restoreError, cleaned, cleanError, interrupted }
+  const [state, setState] = useState({}); // { plan, remove, error, busy, backup, downloaded, readError, confirm, restored, restoreError, cleaned, cleanError }
   const [backups, setBackups] = useState([]); // the plugin's backups, on the Deck
+  const [cutOff, setCutOff] = useState(null); // the interrupted backup's name, even one not among backups
   const [backupsOpen, setBackupsOpen] = useState(false); // the player opened the backup list
   const [reads, setReads] = useState(0); // bumped to read the files again
   const [tip, setTip] = useTip();
@@ -63,6 +64,10 @@ export default function OrganizeView({ rawFiles, picker, onWritten, keep, setKee
   const [introOpen] = useState(!introSeen);
   useEffect(() => setIntroSeen(true), [setIntroSeen]);
 
+  const readBackups = () => {
+    deckBackups().then(setBackups, () => {});
+    deckInterrupted().then(setCutOff, () => {});
+  };
   useEffect(() => {
     // Cleared, or files picked one by one: nothing to organize (the page says to pick the folder)
     const picked = !onDeck && rawFiles && saveFolder(rawFiles);
@@ -78,7 +83,7 @@ export default function OrganizeView({ rawFiles, picker, onWritten, keep, setKee
       // Read again after writing or because the saves changed: keep saying where the backup is, and why
       setState((s) => ({ backup: s.backup, restored: s.restored, cleaned: s.cleaned, error: s.changed ? s.error : undefined, cleanError: s.changed ? s.cleanError : undefined }));
     }, (e) => current && setState({ readError: e.message ?? String(e) }));
-    if (onDeck) deckBackups().then(setBackups, () => setBackups([]));
+    if (onDeck) readBackups();
     return () => (current = false);
   }, [reads, rawFiles]);
   // The files on disk are still the ones organized: the game may have saved since (played in between), and
@@ -102,7 +107,7 @@ export default function OrganizeView({ rawFiles, picker, onWritten, keep, setKee
         try {
           if (/\.d2s$/i.test(name)) {
             const json = JSON.parse(wasm.parseD2s(bytes));
-            return { name: name.slice(0, -4), ext: "d2s", json, mode: modeOfCharacter(json), level: json.character.level };
+            return { name: name.slice(0, -4), ext: "d2s", json, mode: modeOfCharacter(json), level: json.character.level, damaged: !roundTrips({ ext: "d2s", json }, bytes, wasm) };
           }
           const pages = JSON.parse(wasm.parseD2i(bytes)).flatMap((tab, i) =>
             tab.tab_type === "Normal" ? [{ page: i + 1, items: tab.items.length }] : [],
@@ -220,7 +225,7 @@ export default function OrganizeView({ rawFiles, picker, onWritten, keep, setKee
   const answer = async (response, { running, changed, failed, done }) => {
     const result = await response.json();
     if (result.running) setState(running);
-    else if (result.interrupted) setState({ interrupted: result.interrupted });
+    else if (result.interrupted) (setState({}), setCutOff(result.interrupted));
     else if (result.changed) changed();
     else if (!response.ok) setState(failed(result.error));
     else {
@@ -253,7 +258,7 @@ export default function OrganizeView({ rawFiles, picker, onWritten, keep, setKee
     } catch (e) {
       setState({ error: t("writeFailed", lang, e.message ?? e) });
     } finally {
-      deckBackups().then(setBackups, () => {}); // a failed write can still have made the backup that leads back
+      readBackups(); // a failed write can still have made the backup that leads back
     }
   };
 
@@ -268,7 +273,7 @@ export default function OrganizeView({ rawFiles, picker, onWritten, keep, setKee
     } catch (e) {
       setState({ restoreError: t("restoreFailed", lang, e.message ?? e) });
     } finally {
-      deckBackups().then(setBackups, () => {});
+      readBackups();
     }
   };
   // Delete this mode's TRASH mules, items and all, through the organize write with nothing to write: the plugin
@@ -288,7 +293,7 @@ export default function OrganizeView({ rawFiles, picker, onWritten, keep, setKee
     } catch (e) {
       setState({ cleanError: t("writeFailed", lang, e.message ?? e) });
     } finally {
-      deckBackups().then(setBackups, () => {});
+      readBackups();
     }
   };
   const deleteBackup = async (name) => {
@@ -303,16 +308,17 @@ export default function OrganizeView({ rawFiles, picker, onWritten, keep, setKee
     }
   };
   // An earlier write or restore was cut off: the plugin writes nothing until its backup is restored or this is dismissed
-  const interrupted = backups.find((b) => b.interrupted)?.name ?? state.interrupted;
+  const interrupted = cutOff ?? backups.find((b) => b.interrupted)?.name;
   const dismiss = async () => {
     setState({ ...state, busy: true });
     try {
       const response = await dismissDeckInterrupted(interrupted);
-      setState(response.ok ? {} : { interrupted, restoreError: t("dismissFailed", lang, (await response.json()).error) });
+      if (response.ok) setCutOff(null);
+      setState(response.ok ? {} : { restoreError: t("dismissFailed", lang, (await response.json()).error) });
     } catch (e) {
-      setState({ interrupted, restoreError: t("dismissFailed", lang, e.message ?? e) });
+      setState({ restoreError: t("dismissFailed", lang, e.message ?? e) });
     } finally {
-      deckBackups().then(setBackups, () => {});
+      readBackups();
     }
   };
   // A backup's name is when it was made: in UTC with a Z (shown in local time), or local time (older plugins)
@@ -330,7 +336,7 @@ export default function OrganizeView({ rawFiles, picker, onWritten, keep, setKee
   const tipOf = (item, owner) => tipHandlers((e) => setTip({ item: recordOf(item, owner, "stash"), rect: e.currentTarget.getBoundingClientRect() }), setTip);
   const toTrash = report?.moves.filter((m) => m.group === "TRASH" && m.stash) ?? [];
   // On the Deck only: the web hands back a zip and can't delete files
-  const trash = onDeck ? trashMules(saves.filter((s) => s.json), current, keepAll) : [];
+  const trash = onDeck ? trashMules(saves.filter((s) => s.json), current, keepAll, mules) : [];
   const trashItems = trash.flatMap((m) =>
     m.items.map((item) => {
       const code = codeOfNumber(item.code);
@@ -347,10 +353,11 @@ export default function OrganizeView({ rawFiles, picker, onWritten, keep, setKee
         {state.readError && <p className="text-red-400">{t("readFailed", lang, state.readError)}</p>}
         {onDeck && interrupted && (
           <div className="space-y-2">
-            <p className="text-red-400">{t("writeInterrupted", lang, when(interrupted))}</p>
+            <p className="text-red-400">{backups.some((b) => b.name === interrupted) ? t("writeInterrupted", lang, when(interrupted)) : t("interruptedUnlisted", lang)}</p>
             <button className="gothic-btn gothic-btn-secondary gothic-btn-small" disabled={state.busy} onClick={dismiss}>
               {t("dismissInterrupted", lang)}
             </button>
+            {!backups.length && state.restoreError && <p className="text-red-400">{state.restoreError}</p>}
           </div>
         )}
         {folder && <p className="text-sm gothic-text-muted">{t("organizingFolder", lang, folder)}</p>}
@@ -571,10 +578,10 @@ export default function OrganizeView({ rawFiles, picker, onWritten, keep, setKee
           </section>
         )}
         {onDeck && backups.length > 0 && (
-          // Folded unless something about a backup needs attention
+          // Folded unless something about a backup needs attention, or there are no saves (restoring one is all there is to do)
           <details
             className="space-y-3"
-            open={backupsOpen || Boolean(state.restoreError || state.restored || state.confirm?.name || backups.some((b) => b.interrupted))}
+            open={backupsOpen || Boolean(state.restoreError || state.restored || state.confirm?.name || interrupted || !saves.length)}
             onToggle={(e) => setBackupsOpen(e.currentTarget.open)}
           >
             <summary className="section-head cursor-pointer">
@@ -616,9 +623,11 @@ export default function OrganizeView({ rawFiles, picker, onWritten, keep, setKee
                       >
                         {t("restore", lang)}
                       </button>
-                      <button className="text-sm gothic-text-muted" onClick={() => setState({ ...state, confirm: { name: b.name, action: "delete", at: Date.now() } })}>
-                        {t("deleteBackup", lang)}
-                      </button>
+                      {!b.interrupted && (
+                        <button className="text-sm gothic-text-muted" onClick={() => setState({ ...state, confirm: { name: b.name, action: "delete", at: Date.now() } })}>
+                          {t("deleteBackup", lang)}
+                        </button>
+                      )}
                     </>
                   )}
                 </li>

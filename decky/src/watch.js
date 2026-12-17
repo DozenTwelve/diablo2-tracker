@@ -18,10 +18,10 @@ const MANY = 5; // more pickups than this in one change: one toast that says how
 
 let timer = null;
 let gen = 0; // bumped by start and stop: a look still in flight from before drops what it found
-let files = null; // name -> { mtime, data?: base64 not parsed yet, parsed?: saveData of that file }; null before the first look
-let pending = null; // a change seen but maybe not finished: { changed: Map(name -> { mtime, data }), gone: Set }
+let files = null; // name -> { ctime, data?: base64 not parsed yet, parsed?: saveData of that file }; null before the first look
+let pending = null; // a change seen but maybe not finished: { changed: Map(name -> { ctime, data }), gone: Set }
 let wasmReady = null;
-const tries = new Map(); // name -> { mtime, n }: changed saves that did not read yet (takeChange)
+const tries = new Map(); // name -> { ctime, n }: changed saves that did not read yet (takeChange)
 let last = null; // { files, ms, wasm? }: the last check that parsed something, for the panel
 const listeners = new Set();
 
@@ -90,8 +90,8 @@ async function tick() {
 }
 
 async function look(g) {
-  const known = Object.fromEntries([...(files ?? [])].map(([name, f]) => [name, f.mtime]));
-  for (const [name, f] of pending?.changed ?? []) known[name] = f.mtime;
+  const known = Object.fromEntries([...(files ?? [])].map(([name, f]) => [name, f.ctime]));
+  for (const [name, f] of pending?.changed ?? []) known[name] = f.ctime;
   for (const name of pending?.gone ?? []) delete known[name];
   const { changed, gone, busy } = await saveChanges(known);
   if (g !== gen) return;
@@ -99,8 +99,8 @@ async function look(g) {
     // The first look, or the collection page is open (organizing or restoring there): take the saves as they are
     files ??= new Map();
     for (const name of [...(pending?.gone ?? []), ...gone]) files.delete(name);
-    for (const [name, f] of pending?.changed ?? []) files.set(name, { mtime: f.mtime, data: f.data });
-    for (const f of changed) files.set(f.name, { mtime: f.mtime, data: f.data });
+    for (const [name, f] of pending?.changed ?? []) files.set(name, { ctime: f.ctime, data: f.data });
+    for (const f of changed) files.set(f.name, { ctime: f.ctime, data: f.data });
     pending = null;
     return;
   }
@@ -126,12 +126,12 @@ async function settle(g) {
     wasmMs = Math.round(performance.now() - start);
   }
   const before = new Map(await Promise.all([...files].map(async ([name, f]) => [name, await parsedOf(name, f)])));
-  const changed = new Map(await Promise.all([...change.changed].map(async ([name, f]) => [name, { mtime: f.mtime, data: await parse(name, f.data) }])));
+  const changed = new Map(await Promise.all([...change.changed].map(async ([name, f]) => [name, { ctime: f.ctime, data: await parse(name, f.data) }])));
   if (g !== gen) return;
   const { taken, wait, picks, saves } = takeChange(before, changed, change.gone, tries);
   // waiting: files stays as it was, so the next look reports the whole change again
   if (!wait) for (const name of change.gone) files.delete(name);
-  for (const name of taken) files.set(name, { mtime: changed.get(name).mtime, parsed: changed.get(name).data });
+  for (const name of taken) files.set(name, { ctime: changed.get(name).ctime, parsed: changed.get(name).data });
   last = { files: parsedNow, ms: Math.round(performance.now() - start), wasm: wasmMs };
   listeners.forEach((fn) => fn(last));
   if (picks.length > MANY) return toaster.toast({ title: "D2R", body: t("pickupMany", lang, picks.length) });

@@ -70,7 +70,7 @@ both by design, after the same backup.
 
 Files are written next to their targets, renamed over them and read back, the saves receiving items before the
 ones giving them up, so a write cut off half way (power loss, Decky killed) leaves an item on two saves rather
-than none (mules trading items with each other are the exception). Either way that write's backup is the way
+than none (unless every save trading items is too full to hold both for a moment). Either way that write's backup is the way
 back: the plugin writes nothing more until it is restored or the warning dismissed.
 
 ## Finding your saves
@@ -150,6 +150,7 @@ The app is React and Vite. `src/lib/` holds the logic (reading saves, item looku
 | `node scripts/check-parse.mjs <save dir>` | Regression checks for reading saves (cut-short stash, corpses, golems, dead heroes, `._` files, New finds verdicts); needs a folder with a `ModernSharedStashSoftCoreV2.d2i` |
 | `node scripts/check-pickups.mjs <save dir>` | Checks for the Deck plugin's pickup alerts on a real save folder, read only; prints how long parsing takes |
 | `node scripts/check-loadouts.mjs <save dir> [<save dir>...]` | Checks for saving and putting on loadouts (pieces taken from mules and other mains, unticked, blocked charm cells) on copies of real save folders in memory |
+| `node scripts/check-synthetic.mjs` | Regression checks for organizing, cleaning TRASH and loadouts on made-up saves, no save folder needed (a write cut off after any file, mains and damaged saves, two shared stashes, charms left in place...) |
 | `node scripts/check-runewords.mjs [save dir]` | Checks for runewords to make on hand-made items, then, given a save folder, what it can make |
 | `node scripts/check-props.mjs` | Check every catalog property shows as text |
 | `node scripts/check-junk.mjs` | Check the likely-junk rules |

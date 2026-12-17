@@ -46,12 +46,12 @@ with tempfile.TemporaryDirectory() as tmp:
     fake = os.path.join(tmp, "bin")
     os.makedirs(fake)
     path = os.environ["PATH"]
-    for code, running in ((0, True), (1, False), (2, None)):
-        open(os.path.join(fake, "pgrep"), "w").write(f"#!/bin/sh\nexit {code}\n")
+    for code, running in ((0, True), (1, False), (2, None), ("killed", None)):
+        open(os.path.join(fake, "pgrep"), "w").write("#!/bin/sh\nkill -9 $$\n" if code == "killed" else f"#!/bin/sh\nexit {code}\n")
         os.chmod(os.path.join(fake, "pgrep"), 0o755)
         os.environ["PATH"] = fake + os.pathsep + path
         try:
-            assert tracker.game_running() == running
+            assert tracker.game_running() is running
         except RuntimeError:
             assert running is None
     os.environ["PATH"] = path
@@ -77,6 +77,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return False
 
     assert json.loads(get("/api/saves")) == tracker.list_saves(saves)
+    assert json.loads(get("/api/interrupted")) == {"backup": None}
     # The app asks for every save and icon at once
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(64) as pool:
@@ -406,6 +407,250 @@ with tempfile.TemporaryDirectory() as tmp:
     assert saved == [("Mule.d2s", b"both"), ("Main.d2s", b"main2"), ("Mule.d2s", b"final")], saved
     assert read(os.path.join(twice, "Mule.d2s")) == b"final" and read(os.path.join(twice, "Main.d2s")) == b"main2"
     assert len(tracker.list_backups(root, twice)) == backups + 1
+
+    def refused(error, fn, *args, **kwargs):
+        try:
+            fn(*args, **kwargs)
+        except error as e:
+            return e
+        raise AssertionError(f"not refused: {fn.__name__} {args}")
+
+    def fresh(**saves):
+        folder, root = tempfile.mkdtemp(dir=tmp), tempfile.mkdtemp(dir=tmp)
+        fill(folder, **saves)
+        return folder, root
+
+    def fill(folder, **saves):
+        for name, data in saves.items():
+            open(os.path.join(folder, name + ".d2s"), "wb").write(data)
+
+    def failing(after):
+        """os.replace into a folder of saves, failing from the nth save on."""
+        left = [after]
+
+        def replace_(a, b):
+            if b.endswith(".d2s"):
+                left[0] -= 1
+                if left[0] < 0:
+                    raise OSError("disk full")
+            replace(a, b)
+
+        return replace_
+
+    # A save another program changes while the folder is backed up is never written over, whether the backup has the
+    # old or the new one, or the save is back as it was by then and only the backup is wrong
+    copy2 = tracker.shutil.copy2
+    for before_copy, back in ((True, False), (False, False), (True, True)):
+        folder, root = fresh(A=b"old", B=b"b")
+
+        def racing(a, b, *args, **kwargs):
+            if before_copy and a == os.path.join(folder, "A.d2s"):
+                fill(folder, A=b"new loot")
+            copy2(a, b, *args, **kwargs)
+            if a == os.path.join(folder, "A.d2s") and (back or not before_copy):
+                fill(folder, A=b"old" if back else b"new loot")
+
+        tracker.shutil.copy2 = racing
+        refused(tracker.SavesChanged, tracker.write_saves, folder, [{"name": "A.d2s", "bytes": b"plan"}], root, delete=["B"], expect=tracker._hashes(folder))
+        tracker.shutil.copy2 = copy2
+        assert read(os.path.join(folder, "A.d2s")) == (b"old" if back else b"new loot") and read(os.path.join(folder, "B.d2s")) == b"b"
+        assert tracker._pending(root) is None
+
+    def cut_off(folder, root, files):
+        """A write cut off after its first save (power, a killed process): no rollback. Returns its backup's name."""
+
+        class Killed(BaseException):
+            pass
+
+        def write_one(folder, files):
+            write(folder, files[:1])
+            raise Killed
+
+        tracker._write = write_one
+        refused(Killed, tracker.write_saves, folder, files, root, expect=tracker._hashes(folder))
+        tracker._write = write
+        return tracker._pending(root)
+
+    plan = [{"name": "A.d2s", "bytes": b"a2"}, {"name": "B.d2s", "bytes": b"b2"}]
+    for undone in (True, False):  # the failed restore's own rollback works or not
+        folder, root = fresh(A=b"a0", B=b"b0")
+        tracker.write_saves(folder, [{"name": "A.d2s", "bytes": b"a1"}], root, expect=tracker._hashes(folder))
+        earlier = tracker.list_backups(root, folder)[0]["name"]
+        cut = cut_off(folder, root, plan)
+        half = tracker._hashes(folder)
+        assert cut and cut != earlier
+        # A failed restore, of the interrupted backup or of another one, leaves that backup the way back and writes refused
+        for name in (cut, earlier, cut):
+            seen = []
+            failed = failing(1)
+            tracker.os.replace = lambda a, b: (seen.append(tracker._pending(root)), failed(a, b))
+            if undone:
+                # The rollback replaces files again: let it through
+                def put(target, source, times=[0]):
+                    times[0] += 1
+                    if times[0] % 2 == 0:
+                        tracker.os.replace = replace
+                    return put_back(target, source)
+
+                tracker._put_back = put
+            assert ("back as it was" if undone else "restoring failed") in str(refused(IOError, tracker.restore_backup, folder, root, name))
+            tracker.os.replace, tracker._put_back = replace, put_back
+            assert set(seen) == {cut}, "PENDING names another backup while restoring"
+            assert not undone or tracker._hashes(folder) == half
+            assert refused(tracker.Interrupted, tracker.write_saves, folder, plan, root, expect=tracker._hashes(folder)).backup == cut
+            # ... and that backup can't be deleted
+            refused(ValueError, tracker.delete_backup, root, cut, folder)
+            assert next(b for b in tracker.list_backups(root, folder) if b["name"] == cut)["interrupted"]
+        tracker.restore_backup(folder, root, cut)
+        assert read(os.path.join(folder, "A.d2s")) == b"a1" and read(os.path.join(folder, "B.d2s")) == b"b0"
+        tracker.write_saves(folder, plan, root, expect=tracker._hashes(folder))
+
+    # Cut off before anything was written: restoring another backup must not rename the interrupted one
+    folder, root = fresh(A=b"a0")
+    tracker.write_saves(folder, [{"name": "A.d2s", "bytes": b"a1"}], root, expect=tracker._hashes(folder))
+    tracker.write_saves(folder, [{"name": "A.d2s", "bytes": b"a2"}], root, expect=tracker._hashes(folder))
+    cut = os.path.basename(tracker._backup(folder, root, {"reason": "organize"}))
+    tracker._mark(root, cut)
+    tracker.os.replace = failing(0)
+    refused(IOError, tracker.restore_backup, folder, root, tracker.list_backups(root, folder)[1]["name"])
+    tracker.os.replace = replace
+    assert tracker._pending(root) == cut and os.path.isdir(os.path.join(root, cut))
+    # Dismissed, it can be deleted
+    tracker.dismiss_interrupted(root, cut)
+    tracker.delete_backup(root, cut, folder)
+
+    # A PENDING that can't be read, or names a backup that is gone, refuses writes until dismissed or something is restored
+    for mark in ('{"bac', "[]", '{"backup": "../x"}', '{"backup": "20000101-000000Z"}'):
+        for way_out in ("dismiss", "restore"):
+            folder, root = fresh(A=b"a0")
+            tracker.write_saves(folder, [{"name": "A.d2s", "bytes": b"a1"}], root, expect=tracker._hashes(folder))
+            open(os.path.join(root, tracker.PENDING), "w").write(mark)
+            shown = refused(tracker.Interrupted, tracker.write_saves, folder, plan, root, expect=tracker._hashes(folder)).backup
+            assert shown and shown == tracker._pending(root)
+            if way_out == "dismiss":
+                tracker.dismiss_interrupted(root, shown)
+            else:
+                tracker.restore_backup(folder, root, tracker.list_backups(root, folder)[0]["name"])
+            tracker.write_saves(folder, plan, root, expect=tracker._hashes(folder))
+
+    # A restore cut off at any step leaves characters in the folder: what the backup doesn't have goes last
+    folder, root = fresh(A=b"a")
+    only_a = os.path.basename(tracker._backup(folder, root, {"reason": "organize"}))
+    os.remove(os.path.join(folder, "A.d2s"))
+    fill(folder, B=b"b")
+    tracker.os.replace = failing(0)
+    refused(OSError, tracker._put_back, folder, os.path.join(root, only_a))
+    tracker.os.replace = replace
+    assert tracker.list_saves(folder) == ["B.d2s"]
+    tracker._put_back(folder, os.path.join(root, only_a))
+    assert tracker.list_saves(folder) == ["A.d2s"]
+
+    # A save another program adds while the files are copied back is in no backup: it stays
+    fill(folder, B=b"b")
+    for left in ("A.d2s.tmp", "B.d2s.tmp"):  # and what a write cut off left beside them doesn't stop it
+        with open(os.path.join(folder, left), "wb") as f:
+            f.write(b"half")
+    tracker.os.replace = lambda a, b: (fill(folder, New=b"synced"), replace(a, b))
+    tracker._put_back(folder, os.path.join(root, only_a))
+    tracker.os.replace = replace
+    assert tracker.list_saves(folder) == ["A.d2s", "New.d2s"] and not [f for f in os.listdir(folder) if f.endswith(".tmp")]
+
+    # The same for one it changes meanwhile
+    fill(folder, B=b"b")
+    tracker.os.replace = lambda a, b: (fill(folder, B=b"synced"), replace(a, b))
+    saves_in = tracker._saves_in
+    tracker._saves_in = lambda f: saves_in(f) | {"Vanished.d2s"}  # and one it takes away before it is read
+    tracker._put_back(folder, os.path.join(root, only_a))
+    tracker.os.replace, tracker._saves_in = replace, saves_in
+    assert read(os.path.join(folder, "B.d2s")) == b"synced"
+    os.rename(os.path.join(folder, "B.d2s"), os.path.join(folder, "New.d2s"))
+
+    # One taken away just before it is deleted is no failure
+    remove = os.remove
+    os.remove = lambda path: (remove(path), remove(path))
+    tracker._put_back(folder, os.path.join(root, only_a))
+    os.remove = remove
+    assert tracker.list_saves(folder) == ["A.d2s"]
+    fill(folder, New=b"n")
+
+    # One that can't be deleted fails the restore, also when the folder can't be looked at
+    remove, exists = os.remove, os.path.exists
+    os.remove = lambda path, **more: (_ for _ in ()).throw(PermissionError(path))
+    os.path.exists = lambda path: not path.startswith(folder) and exists(path)
+    try:
+        refused(PermissionError, tracker._put_back, folder, os.path.join(root, only_a))
+    finally:
+        os.remove, os.path.exists = remove, exists
+
+    # Restoring into a folder without saves, cut off: the interrupted backup is one that can be restored
+    os.remove(os.path.join(folder, "A.d2s"))
+    os.remove(os.path.join(folder, "New.d2s"))
+    tracker._put_back = lambda *args: (_ for _ in ()).throw(KeyboardInterrupt)
+    refused(KeyboardInterrupt, tracker.restore_backup, folder, root, only_a)
+    tracker._put_back = put_back
+    assert tracker._pending(root) == only_a
+    tracker.restore_backup(folder, root, only_a)
+    assert tracker.list_saves(folder) == ["A.d2s"] and tracker._pending(root) is None
+
+    # The backup's final name and PENDING are on disk before the first save is replaced
+    for restoring, cut in ((False, False), (True, False), (True, True)):
+        folder, root = fresh(A=b"a0")
+        tracker.write_saves(folder, [{"name": "A.d2s", "bytes": b"a1"}], root, expect=tracker._hashes(folder))
+        first = tracker.list_backups(root, folder)[0]["name"]
+        if cut:  # PENDING is there already, and stays
+            tracker._mark(root, first)
+        steps = []
+        fsync, rename = tracker.os.fsync, tracker.os.rename
+        tracker.os.fsync = lambda fd: (steps.append("root on disk") if os.path.samestat(os.fstat(fd), os.stat(root)) else None, fsync(fd))
+        tracker.os.rename = lambda a, b: (steps.append("backup named"), rename(a, b))
+        tracker.os.replace = lambda a, b: (steps.append("PENDING" if b.endswith(tracker.PENDING) else "save" if b.endswith(".d2s") else "other"), replace(a, b))
+        if restoring:
+            tracker.restore_backup(folder, root, first)
+        else:
+            tracker.write_saves(folder, [{"name": "A.d2s", "bytes": b"a2"}], root, expect=tracker._hashes(folder))
+        tracker.os.fsync, tracker.os.rename, tracker.os.replace = fsync, rename, replace
+        steps = steps[: steps.index("save")]
+        assert "root on disk" in steps[steps.index("backup named") :] and (cut or "root on disk" in steps[steps.index("PENDING") :]), steps
+
+    # main.py, with a stand-in for Decky's module
+    import asyncio
+    import types
+
+    runtime = os.path.join(tmp, "plugin runtime")
+    sys.modules["decky"] = types.SimpleNamespace(DECKY_USER_HOME=home, DECKY_PLUGIN_DIR=tmp, DECKY_PLUGIN_RUNTIME_DIR=runtime)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import main  # noqa: E402
+
+    plugin = main.Plugin()
+    folder = tracker.save_dir(home, main.BACKUPS)
+    # Pickup alerts see a save whose content changed but whose time was kept, as a loadout put on leaves it
+    seen = asyncio.run(plugin.save_changes({}))["changed"]
+    known = {f["name"]: f["ctime"] for f in seen}
+    name = seen[0]["name"]
+    assert not asyncio.run(plugin.save_changes(known))["changed"]
+    time.sleep(0.05)
+    mtime = os.path.getmtime(os.path.join(folder, name))
+    tracker.write_saves(folder, [{"name": name, "bytes": b"put on"}], main.BACKUPS, expect=tracker._hashes(folder), reason="loadout")
+    assert os.path.getmtime(os.path.join(folder, name)) == mtime
+    assert [f["name"] for f in asyncio.run(plugin.save_changes(known))["changed"]] == [name]
+    # No saves left but a backup of them: the panel is told, so it can open the page that restores it
+    for f in tracker.list_saves(folder):
+        os.remove(os.path.join(folder, f))
+    status = asyncio.run(plugin.status())
+    assert status["saves"] == 0 and status["backups"] == 1
+    tracker.restore_backup(folder, main.BACKUPS, tracker.list_backups(main.BACKUPS, folder)[0]["name"])
+    assert asyncio.run(plugin.status())["saves"] == len(seen)
+    # Backups that can't be listed don't take the panel down
+    list_backups = tracker.list_backups
+    tracker.list_backups = lambda *args: (_ for _ in ()).throw(PermissionError("unreadable"))
+    asyncio.run(plugin.status())
+    for f in tracker.list_saves(folder):
+        os.remove(os.path.join(folder, f))
+    assert asyncio.run(plugin.status())["backups"] == 0
+    # One without characters can't be restored
+    tracker.list_backups = lambda *args: [{"characters": 0}, {"characters": 2}]
+    assert asyncio.run(plugin.status())["backups"] == 1
+    tracker.list_backups = list_backups
 
 if len(sys.argv) > 1:
     with tempfile.TemporaryDirectory() as out:

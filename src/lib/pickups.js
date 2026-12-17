@@ -52,20 +52,20 @@ const readsWell = (data) => !data.errors.length && !data.damaged.length;
 const merged = (saves) => ({ items: [...saves.values()].flatMap((d) => d.items), owners: [...saves.values()].flatMap((d) => d.owners) });
 
 // One settled change of the save folder. before: Map(name -> saveData of that one save) as taken so far;
-// changed: Map(name -> { mtime, data: saveData }); gone: names; tries: Map(name -> { mtime, n }), failed reads, kept
+// changed: Map(name -> { ctime, data: saveData }); gone: names; tries: Map(name -> { ctime, n }), failed reads, kept
 // by the caller and updated here. All or nothing: while a changed save doesn't read (caught half written), none of
 // the change is taken, every old version stays (an item moved from the stash to that character would otherwise be
-// a pickup once it reads), until it failed MAX_TRIES times at the same mtime: then it is taken, silently, and so
+// a pickup once it reads), until it failed MAX_TRIES times at the same ctime: then it is taken, silently, and so
 // is its next good read (its items were missing in between). A save that doesn't read and doesn't change is the
 // same before and after: it stops nothing. Returns { taken: changed names to take, wait: true when none of the
 // change (gone included) is taken yet, picks (pickedUp), saves: all after, merged }
 export function takeChange(before, changed, gone, tries) {
   let wait = false;
-  for (const [name, { mtime, data }] of changed) {
+  for (const [name, { ctime, data }] of changed) {
     if (readsWell(data)) tries.delete(name);
     else {
-      const n = tries.get(name)?.mtime === mtime ? tries.get(name).n + 1 : 1;
-      tries.set(name, { mtime, n });
+      const n = tries.get(name)?.ctime === ctime ? tries.get(name).n + 1 : 1;
+      tries.set(name, { ctime, n });
       if (n < MAX_TRIES) wait = true; // the next look sees the whole change again and tries again
     }
   }

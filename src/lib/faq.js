@@ -56,10 +56,10 @@ export const FAQ = [
       "페이지는 읽기만 합니다. 정리 페이지는 정리된 저장 폴더 전체를 zip으로 내려받게 하고, 저장 폴더의 파일을 그것으로 바꾸는 것은 직접 합니다. 바꾸기 전에 백업하세요.",
     ],
     deck: [
-      "只有「整理」页会写，而且要你按「确认整理」。游戏开着时不写；写之前把整个存档文件夹备份到 Decky 的数据文件夹（backups），写完再读回来核对。备份都列在「整理」页，可以直接还原。其他页面只读不写。",
-      "只有「整理」頁會寫，而且要你按「確認整理」。遊戲開著時不寫；寫之前把整個存檔資料夾備份到 Decky 的資料夾（backups），寫完再讀回來核對。備份都列在「整理」頁，可以直接還原。其他頁面只讀不寫。",
-      "Only the Organize page writes, and only when you confirm. It won't while the game runs; before writing it backs up the whole save folder to Decky's data folder (backups), and it reads the files back afterwards. The Organize page lists the backups and can restore any of them. Every other page only reads.",
-      "정리 페이지만, 그것도 확인을 누를 때만 씁니다. 게임이 실행 중이면 쓰지 않고, 쓰기 전에 저장 폴더 전체를 Decky 데이터 폴더(backups)에 백업하며, 쓴 뒤 다시 읽어 확인합니다. 백업은 정리 페이지에 나열되고 바로 되돌릴 수 있습니다. 다른 페이지는 읽기만 합니다.",
+      "两个地方会写：「整理」页（整理、清理 TRASH、还原备份），和主力号页面上的换上配装。每一样都要你再确认一次。游戏开着时不写；写之前把整个存档文件夹备份到 Decky 的数据文件夹（backups），备份都列在「整理」页，可以直接还原。其他都只读不写，存一套配装也不会动存档。",
+      "兩個地方會寫：「整理」頁（整理、清理 TRASH、還原備份），和主力號頁面上的換上配裝。每一樣都要你再確認一次。遊戲開著時不寫；寫之前把整個存檔資料夾備份到 Decky 的資料夾（backups），備份都列在「整理」頁，可以直接還原。其他都只讀不寫，存一套配裝也不會動存檔。",
+      "Two places write: the Organize page (organizing, cleaning TRASH, restoring a backup) and putting on a loadout on a main character's page. Each needs you to confirm. None writes while the game runs, and each first backs up the whole save folder to Decky's data folder (backups); the Organize page lists the backups and can restore any of them. Everything else only reads: saving a loadout doesn't touch the saves either.",
+      "쓰는 곳은 두 군데입니다: 정리 페이지(정리, TRASH 비우기, 백업 복원)와 주력 캐릭터 페이지의 장비 구성 착용. 모두 한 번 더 확인해야 씁니다. 게임이 실행 중이면 쓰지 않고, 쓰기 전에 저장 폴더 전체를 Decky 데이터 폴더(backups)에 백업합니다. 백업은 정리 페이지에 나열되고 바로 되돌릴 수 있습니다. 나머지는 읽기만 하며, 장비 구성을 저장하는 것도 저장 파일을 건드리지 않습니다.",
     ],
   },
   {

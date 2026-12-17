@@ -76,8 +76,14 @@ class Plugin:
 
     async def status(self):
         folder = tracker.save_dir(HOME, BACKUPS)  # the folder "Open collection" shows
+        saves = len(tracker.list_saves(folder))
+        try:
+            backups = sum(b["characters"] > 0 for b in tracker.list_backups(BACKUPS, folder)) if folder and not saves else 0
+        except OSError:  # unreadable: the rest of the panel works all the same
+            backups = 0
         return {
-            "saves": len(tracker.list_saves(folder)),
+            "saves": saves,
+            "backups": backups,  # looked for without saves only: those that can be restored
             "game": tracker.game_data_dir(HOME) is not None,
             "icons": os.path.isdir(ICONS),
             "running": self.server is not None,
@@ -85,8 +91,8 @@ class Plugin:
         }
 
     async def save_changes(self, known):
-        """Read only, for the panel's pickup alerts: the saves whose time differs from known ({name: mtime}), with
-        their bytes, and the names in known that are gone. busy: the collection page is open (it may organize or
+        """Read only, for the panel's pickup alerts: the saves whose time differs from known ({name: ctime}), with
+        their bytes, and the names in known that are gone. ctime, not mtime: a save this plugin rewrites keeps its mtime. busy: the collection page is open (it may organize or
         restore), so a change is not the game's."""
         folder = tracker.save_dir(HOME, BACKUPS)
         names = tracker.list_saves(folder)
@@ -94,14 +100,14 @@ class Plugin:
         for name in names:
             path = os.path.join(folder, name)
             try:
-                mtime = os.path.getmtime(path)
-                if known.get(name) == mtime:
+                ctime = os.stat(path).st_ctime
+                if known.get(name) == ctime:
                     continue
                 with open(path, "rb") as f:
                     data = f.read()
             except OSError:  # deleted since it was listed
                 continue
-            changed.append({"name": name, "mtime": mtime, "data": base64.b64encode(data).decode()})
+            changed.append({"name": name, "ctime": ctime, "data": base64.b64encode(data).decode()})
         return {"changed": changed, "gone": [n for n in known if n not in names], "busy": self.server is not None}
 
     async def extract_icons(self):

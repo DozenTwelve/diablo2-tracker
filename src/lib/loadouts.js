@@ -6,7 +6,7 @@
 import { codeOfNumber, idOf, keyOf, mercClassOf } from "./gameData";
 import { roleOf } from "./inventory";
 import { modeOfCharacter, modeOfStash } from "./modes";
-import { organize, readSaves, sameBytes } from "./organize";
+import { countItems, itemsIn, organize, readSaves, sameBytes, stashOf, writeOrder } from "./organize";
 import items from "../data/items.json";
 
 const CHARMS = ["scha", "mcha", "lcha", "csch"]; // small, large, grand (and the other grand charm base)
@@ -22,6 +22,8 @@ export const loadoutIds = (doc) => (doc?.loadouts ?? []).flatMap((l) => l.pieces
 // carried at once only the first is a piece: a piece is found by its id.
 export function loadoutOf(saveData, character) {
   const owner = saveData.owners.find((o) => o.name === character);
+  // Nothing is read of what a dead hardcore hero holds: its loadout would be an empty one, saved over the one it had
+  if (owner?.dead) throw new Error(`${character} is dead`);
   const records = saveData.items.filter((r) => r.owner === character);
   const pieces = records
     .filter((r) => r.place === "equipped" || r.place === "merc" || (r.place === "inventory" && isCharm(r.code)))
@@ -76,6 +78,11 @@ const placeOfItem = (list, item) =>
 // A worn item's slot, and a piece's: "equipped:RightArm", "merc:Head"
 const slotOf = (list, item) => `${list === "merc" ? "merc" : "equipped"}:${item.position.body_location}`;
 const slotOfPiece = (piece) => `${piece.place}:${piece.slot}`;
+// The inventory cells of an item of this code at x, y; of the charm pieces of a report's list ([{ piece }]); and whether
+// an item in the inventory is on one of them
+const cellsAt = (code, x, y) => Array.from({ length: items[code].w * items[code].h }, (_, i) => `${x + (i % items[code].w)},${y + Math.floor(i / items[code].w)}`);
+const charmCells = (list) => new Set(list.filter((p) => p.piece.place === "inventory").flatMap((p) => cellsAt(p.piece.code, p.piece.x, p.piece.y)));
+const isOn = (item, cells) => cellsAt(codeOfNumber(item.code), item.position.inv_x, item.position.inv_y).some((c) => cells.has(c));
 // The other hand of a weapon set
 const HANDS = { RightArm: "LeftArm", LeftArm: "RightArm", RightHand: "LeftHand", LeftHand: "RightHand" };
 // Whether the loadout's mercenary pieces go on: it saved a mercenary, the character has one, of the kind the loadout
@@ -91,6 +98,7 @@ const mercCovered = (loadout, json) =>
 // organizing puts them: organize() of the mode with those added (extra) and the pieces taken out of it, no shared stash
 // page emptied, every piece of this loadout and what came off kept (never TRASH; the caller adds the other loadouts' pieces
 // to keep, loadoutIds).
+// A charm in the cells of a charm piece that isn't put on stays there too, unless it is on a cell a piece put on needs.
 // Slots kept as they are: one whose piece isn't put on (missing, left where it is, on a corpse or an Iron Golem, a
 // quest item, for a mercenary the character doesn't have, of another kind or of a kind the loadout didn't keep), one holding a quest item, and with either the other hand of
 // that weapon set; a piece found but going into a kept slot stays where it is ("hand", "quest" in a quest item's slot),
@@ -115,6 +123,7 @@ export function applyLoadout(saves, loadout, { mules = [], keep = [], leave = []
   const mode = modeOfCharacter(target.json);
   const dead = (json) => json.character.flags.includes("HARDCORE") && json.character.flags.includes("DEAD");
   if (dead(target.json)) throw new Error(`${target.name} is dead`);
+  stashOf(saves, mode); // throws when there are two
   const work = saves.map((s) => ({ ...s, json: structuredClone(s.json) }));
   const me = work.find((s) => s.name === target.name && s.ext === "d2s");
   // Every top level item of the mode, by id: [{ save, list: "items" | "merc" | stash tab number, item }]; and those
@@ -188,9 +197,11 @@ export function applyLoadout(saves, loadout, { mules = [], keep = [], leave = []
   }
   const applied = pieces.filter((p) => p.found);
   const staying = new Set([...pieces.filter((p) => p.f?.save === me).map((p) => p.f.item)]); // put on, on, or left as it is
+  // The cells of charms not put on stay as they are, but for a charm on a cell a piece put on needs
+  const [asIs, needed] = [charmCells(pieces.filter((p) => !p.found)), charmCells(applied)];
   const comesOff = (list, item) =>
     !staying.has(item) &&
-    (list === "merc" ? coversMerc && !kept.has(slotOf(list, item)) : isWorn(item) ? !kept.has(slotOf(list, item)) : isInventoryCharm(item));
+    (list === "merc" ? coversMerc && !kept.has(slotOf(list, item)) : isWorn(item) ? !kept.has(slotOf(list, item)) : isInventoryCharm(item) && (!isOn(item, asIs) || isOn(item, needed)));
   const off = [
     ...me.json.items.filter((i) => comesOff("items", i)).map((item) => ({ item, from: `${me.name} ${placeOfItem("items", item)}` })),
     ...(me.json.merc_items?.items ?? []).filter((i) => comesOff("merc", i)).map((item) => ({ item, from: `${me.name} merc` })),
@@ -262,27 +273,28 @@ export function applyLoadout(saves, loadout, { mules = [], keep = [], leave = []
 // covered slot; another main only lost the pieces taken; no main's quest item moved. Shared stash pages only lost pieces
 // taken. Every written character's items are inside their grids, not overlapping, one
 // per equipment slot.
-// files: [{ name, bytes }]; wasm: the parser -> { files: [{ name, bytes, template? }] (only saves whose bytes change, in the
-// order to write them; one may come twice, see below), report }
-export function applyLoadoutFiles(files, wasm, loadout, options) {
+// files: [{ name, bytes }]; wasm: the parser; options as applyLoadout's, or instead of mules roles (the player's main/mule
+// choices): then the mules are the ones of these very files (a level 1 character may have levelled since the page read the
+// saves) -> { mules, files: [{ name, bytes, template? }] (only saves whose bytes change, in the
+// order to write them; one may come twice, see writeOrder), report }
+export function applyLoadoutFiles(files, wasm, loadout, options = {}) {
   const { saves, parse, write } = readSaves(files, wasm);
-  const { saves: changed, report } = applyLoadout(saves, loadout, options);
+  const own = saves.find((s) => s.ext === "d2s" && s.name === loadout.character);
+  const mules =
+    options.mules ??
+    saves
+      .filter((s) => own && s.ext === "d2s" && modeOfCharacter(s.json) === modeOfCharacter(own.json) && roleOf({ name: s.name, level: s.json.character.level }, options.roles ?? {}) === "mule")
+      .map((s) => s.name);
+  const { saves: changed, report } = applyLoadout(saves, loadout, { ...options, mules });
   const out = changed.map((s) => ({ name: `${s.name}.${s.ext}`, bytes: write(s.ext, s.json), template: s.template }));
   const written = new Map(out.map((f, i) => [f.name, parse(changed[i].ext, f.bytes)]));
   const input = new Map(saves.map((s) => [`${s.name}.${s.ext}`, s.json]));
   const fail = (why) => {
     throw new Error(`loadout check failed: ${why}`);
   };
-  const held = (json, ext) => (ext === "d2s" ? [...json.items, ...(json.merc_items?.items ?? [])] : json.flatMap((tab) => tab.items));
-  const fingerprint = (item) => JSON.stringify({ ...item, position: undefined });
-  const count = (list) => {
-    const m = new Map();
-    for (const f of list.map(fingerprint)) m.set(f, (m.get(f) ?? 0) + 1);
-    return m;
-  };
-  const before = count(saves.flatMap((s) => held(s.json, s.ext)));
+  const before = countItems(saves.flatMap((s) => itemsIn(s.json, s.ext)));
   const afterSaves = [...saves.filter((s) => !written.has(`${s.name}.${s.ext}`)).map((s) => [s.json, s.ext]), ...changed.map((s) => [written.get(`${s.name}.${s.ext}`), s.ext])];
-  const after = count([...afterSaves.flatMap(([json, ext]) => held(json, ext)), ...(report.organize?.dropped ?? [])]);
+  const after = countItems([...afterSaves.flatMap(([json, ext]) => itemsIn(json, ext)), ...(report.organize?.dropped ?? [])]);
   for (const [f, n] of before) if (after.get(f) !== n) fail(after.get(f) > n ? "an item was duplicated" : "an item was lost");
   for (const [f, n] of after) if (before.get(f) !== n) fail("an item was added");
   for (const item of report.organize?.dropped ?? []) if (!item.flags.includes("STARTER_ITEM") || item.flags.includes("SOCKETED") || item.quality !== "Normal") fail("dropped something that is not starting kit");
@@ -290,7 +302,7 @@ export function applyLoadoutFiles(files, wasm, loadout, options) {
   if (gold(saves.map((s) => [s.json, s.ext])) !== gold(afterSaves)) fail("gold was lost or added");
 
   const mode = modeOfCharacter(input.get(`${loadout.character}.d2s`));
-  const mules = new Set(report.organize?.mules.map((n) => n.toLowerCase()) ?? []);
+  const sorted = new Set(report.organize?.mules.map((n) => n.toLowerCase()) ?? []);
   // The pieces taken from a save, by id: how many (identical twins share one), and a filter dropping that many of them,
   // first first as applyLoadout picks them
   const takenFrom = (name) => {
@@ -340,7 +352,7 @@ export function applyLoadoutFiles(files, wasm, loadout, options) {
       continue;
     }
     if (modeOfCharacter(was) !== mode) fail(`${name} is another mode's`);
-    if (mules.has(s.name.toLowerCase())) continue; // a mule, emptied and filled by organize()
+    if (sorted.has(s.name.toLowerCase())) continue; // a mule, emptied and filled by organize()
     // A main character: only its items may change, and only as said
     // (the file's own size and checksum follow from the rest)
     const strip = (json) => string({ ...json, file_size: undefined, checksum: undefined, items: undefined, merc_items: json.merc_items && { ...json.merc_items, items: undefined } });
@@ -376,98 +388,22 @@ export function applyLoadoutFiles(files, wasm, loadout, options) {
     const taken = new Set(report.pieces.filter((p) => p.status === "take").map((p) => p.piece.id));
     for (const p of report.pieces.filter((p) => !taken.has(p.piece.id)))
       for (const e of was_.filter((e) => itemId(e.i) === p.piece.id)) if (!nowStrings.has(e.s)) fail(`${name}: ${p.piece.code} moved though it stays (${p.status})`);
-    const [wasCount, nowCount, offCount] = [count(was_.map((e) => e.i)), count(now_.map((e) => e.i)), count(report.off.map((o) => o.item))];
+    const [wasCount, nowCount, offCount] = [countItems(was_.map((e) => e.i)), countItems(now_.map((e) => e.i)), countItems(report.off.map((o) => o.item))];
     for (const f of new Set([...wasCount.keys(), ...offCount.keys()]))
       if (Math.max(0, (wasCount.get(f) ?? 0) - (nowCount.get(f) ?? 0)) !== (offCount.get(f) ?? 0)) fail(`${name}: what left it is not what came off`);
+    // The charms on the cells of charm pieces not put on stayed, but for those on a cell a piece put on took
+    const on = (p) => p.status === "on" || p.status === "take";
+    const [asIs, needed] = [charmCells(report.pieces.filter((p) => !on(p))), charmCells(report.pieces.filter(on))];
+    const pieceIds = new Set(loadout.pieces.map((p) => p.id));
+    for (const e of was_.filter((e) => isInventoryCharm(e.i) && !pieceIds.has(itemId(e.i)) && isOn(e.i, asIs) && !isOn(e.i, needed)))
+      if (!nowStrings.has(e.s)) fail(`${name}: ${codeOfNumber(e.i.code)} came off though the charm for its cells isn't put on`);
     const offIds = new Set(report.off.map((o) => itemId(o.item)));
     for (const e of was_.filter((e) => covered(e.list, e.i) && !nowStrings.has(e.s)))
       if (!offIds.has(itemId(e.i)) && !(taken.has(itemId(e.i)) && report.pieces.some((p) => p.piece.id === itemId(e.i) && p.from?.owner === target)))
         fail(`${name}: ${codeOfNumber(e.i.code)} left a covered slot without coming off`);
   }
-  // In the order to write them, so a write cut off between two files leaves every item on a save (twice at worst,
-  // never on none): a save that gives an item is written only once every save receiving one like it is (new mules
-  // and mules receiving what comes off or what organizing moves, the loadout's character receiving its pieces). Where
-  // two saves give each other (a mule gives a piece and receives what comes off), the mule is written twice: first
-  // holding both what it receives and still what it gives, at the end as it ends up; with no room in the mule, the
-  // character instead (what comes off in its stash or inventory until it is written as it ends up). New mules first, the shared
-  // stash (it only gives) last, as write_saves (decky/py_modules/tracker.py) sorts them too, keeping this order
-  // within, and writing a save that comes twice twice.
+  // A mule rather than the character holds both a while (what comes off would be in its stash or inventory)
   const names = new Set(files.map((f) => f.name));
   const handed = out.filter((f) => !(names.has(f.name) && sameBytes(files.find((o) => o.name === f.name).bytes, f.bytes)));
-  const counts = new Map(handed.map((f) => [f.name, [count(names.has(f.name) ? held(input.get(f.name), f.name.slice(-3)) : []), count(held(written.get(f.name), f.name.slice(-3)))]]));
-  const changes = (name, more) => [...new Set([...counts.get(name)[0].keys(), ...counts.get(name)[1].keys()])].filter((fp) => more(counts.get(name)[1].get(fp) ?? 0, counts.get(name)[0].get(fp) ?? 0));
-  const gains = new Map(handed.map((f) => [f.name, new Set(changes(f.name, (now, was) => now > was))]));
-  // The saves receiving what each gives
-  const to = new Map(handed.map((f) => [f.name, handed.filter((g) => changes(f.name, (now, was) => now < was).some((fp) => gains.get(g.name).has(fp))).map((g) => g.name)]));
-  const order = [];
-  const received = new Set();
-  const twice = new Set();
-  for (let left = [...handed]; left.length; ) {
-    const ready = left.find((f) => to.get(f.name).every((n) => received.has(n)));
-    // A mule first, else the character (what comes off in its stash or inventory a while)
-    let both, first;
-    const isTarget = (f) => f.name === `${target}.d2s`;
-    for (const f of ready ? [] : left.toSorted((a, b) => isTarget(a) - isTarget(b)))
-      if (f.name.endsWith(".d2s") && names.has(f.name) && !twice.has(f.name) && gains.get(f.name).size && (first = holdingBoth(input.get(f.name), written.get(f.name)))) {
-        both = f;
-        break;
-      }
-    if (!both) {
-      // ponytail: stuck with no save that has room to hold both (full mules and a full character): written as it ends
-      // up, what it gives is then on no save until its receiver is written; the backup (PENDING) is the way back
-      const f = ready ?? left[0];
-      order.push(f);
-      received.add(f.name);
-      left = left.filter((g) => g !== f);
-    } else {
-      order.push({ name: both.name, bytes: write("d2s", first) });
-      received.add(both.name);
-      twice.add(both.name);
-    }
-  }
-  const late = (f) => (!names.has(f.name) ? 0 : f.name.endsWith(".d2i") ? 2 : 1);
-  return { files: order.sort((a, b) => late(a) - late(b)), report };
-}
-
-// A mule as it ends up (json) holding still what it gives (from was: its items not in json, matched by everything but
-// their position), at free spots of its stash and inventory; null without room for them
-function holdingBoth(was, json) {
-  const fingerprint = (item) => JSON.stringify({ ...item, position: undefined });
-  const now = new Map();
-  for (const i of [...json.items, ...(json.merc_items?.items ?? [])]) now.set(fingerprint(i), (now.get(fingerprint(i)) ?? 0) + 1);
-  const give = [...was.items, ...(was.merc_items?.items ?? [])].filter((i) => (now.get(fingerprint(i)) ? (now.set(fingerprint(i), now.get(fingerprint(i)) - 1), false) : true));
-  const spots = freeSpots(json.items);
-  const more = [];
-  for (const item of give) {
-    const spot = spots(items[codeOfNumber(item.code)]);
-    if (!spot) return null;
-    more.push({ ...item, position: { ...item.position, mode: "Stored", body_location: "None", inv_x: spot.x, inv_y: spot.y, store_page: spot.page } });
-  }
-  return { ...json, items: [...json.items, ...more] };
-}
-
-// The free spots of a save's stash and inventory as items are put in them: (w x h) -> { page, x, y } or null
-function freeSpots(held) {
-  const used = new Set();
-  const take = (page, x, y, w, h) => {
-    for (let a = 0; a < w; a++) for (let b = 0; b < h; b++) used.add(`${page}:${x + a}:${y + b}`);
-  };
-  for (const i of held.filter((i) => i.position.mode === "Stored")) {
-    const { w, h } = items[codeOfNumber(i.code)];
-    take(i.position.store_page, i.position.inv_x, i.position.inv_y, w, h);
-  }
-  return ({ w, h }) => {
-    for (const page of ["Stash", "Inventory"]) {
-      const [W, H] = GRID_SIZES[page];
-      for (let x = 0; x + w <= W; x++)
-        for (let y = 0; y + h <= H; y++) {
-          const cells = [];
-          for (let a = 0; a < w; a++) for (let b = 0; b < h; b++) cells.push(`${page}:${x + a}:${y + b}`);
-          if (cells.some((c) => used.has(c))) continue;
-          take(page, x, y, w, h);
-          return { page, x, y };
-        }
-    }
-    return null;
-  };
+  return { files: writeOrder(handed, input, written, write, `${target}.d2s`), report, mules };
 }

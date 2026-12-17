@@ -16,6 +16,9 @@ export const closeDeck = () => post("/api/close", {});
 // The plugin's backups of the save folder, newest first: [{ name: "YYYYMMDD-HHMMSS", characters }]; restoring one
 // backs up the folder as it is first
 export const deckBackups = async () => (await get("/api/backups")).json();
+// The backup of an operation that was cut off, to restore or dismiss before anything is written, or null; it may not be
+// among deckBackups (deleted by hand, another save folder's, "unreadable")
+export const deckInterrupted = async () => (await (await get("/api/interrupted")).json()).backup;
 export const restoreDeck = (name) => post("/api/restore", { name });
 // Organized saves to write, characters to delete (write_saves in decky/py_modules/tracker.py)
 export const writeDeck = (body) => post("/api/write", body);

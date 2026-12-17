@@ -45,6 +45,9 @@ await withApp(async ({ load, parser }) => {
   assert.ok(GROUPS.rwCanMake(option("Spirit", [...tal, base("crs")])), "Spirit with runes and base");
   assert.ok(GROUPS.rwNeedBase(option("Spirit", tal)), "Spirit runes, no base");
   assert.ok(GROUPS.rwShort1(option("Spirit", [...tal.slice(1), rune("r07", { place: "socketed" })])), "socketed runes don't count");
+  // What an Iron Golem was made from is gone, as a base or as a rune
+  assert.ok(GROUPS.rwNeedBase(option("Spirit", [...tal, base("crs", { place: "golem" })])), "the only base is in an Iron Golem");
+  assert.ok(GROUPS.rwShort1(option("Spirit", [...tal.slice(1), rune("r07", { place: "golem" }), base("crs")])));
   // Infinity is Ber Mal Ber Ist: one Ber is one short, two Bers (two copies or a stack of 2) none
   const infinity = [rune("r30"), rune("r23"), rune("r24"), base("7wc")];
   assert.equal(option("Infinity", infinity).short, 1);

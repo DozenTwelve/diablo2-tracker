@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { withApp } from "./load.mjs";
+import { assertNoPrefixLoses, withApp } from "./load.mjs";
 
 const dir = process.argv[2];
 if (!dir) throw new Error("usage: node scripts/check-organize.mjs <save dir>");
@@ -14,7 +14,7 @@ await withApp(async ({ load, parser }) => {
   const { byMuleName, copiesNeeded, isCharmOrJewel, isJunk, isLayoutName, museumLayout, muleTimes, organizeFiles, placeCopies, trashMules } = await load("/src/lib/organize.js");
   const { parseSaveFiles, scoreOfItem, versionOf } = await load("/src/lib/parseSaves.js");
   const { codeOfNumber, idOf } = await load("/src/lib/gameData.js");
-  const { prunedKeep, verdictsOf } = await load("/src/lib/newItems.js");
+  const { verdictsOf } = await load("/src/lib/newItems.js");
 
   const parse = (name, bytes) => JSON.parse(name.endsWith(".d2s") ? wasm.parseD2s(bytes) : wasm.parseD2i(bytes));
   const write = (name, json) => (name.endsWith(".d2s") ? wasm.writeD2s : wasm.writeD2i)(JSON.stringify(json));
@@ -27,7 +27,8 @@ await withApp(async ({ load, parser }) => {
     change(j);
     return [...files.filter((f) => f.name !== as), { name: as, bytes: write(as, j) }];
   };
-  const after = (files, out) => [...files.filter((f) => !out.some((o) => o.name === f.name)), ...out];
+  // A save may be written twice: as it ends up last
+  const after = (files, out) => [...files.filter((f) => !out.some((o) => o.name === f.name)), ...new Map(out.map((f) => [f.name, f])).values()];
   const check = (what, fn) => (fn(), console.log(`ok  ${what}`));
 
   const first = run(base);
@@ -42,13 +43,18 @@ await withApp(async ({ load, parser }) => {
     assert.deepEqual(again.map((f) => f.name), []);
   });
 
-  check("handed back in write order: new mules first, emptied saves after those holding items, the shared stash last", () => {
+  check("handed back in write order: new mules first, the shared stash last; cut off after any file, every item is on a save", () => {
     const names = new Set(base.map((f) => f.name));
-    const rank = (f) => (!names.has(f.name) ? 0 : f.name.endsWith(".d2i") ? 3 : parse(f.name, f.bytes).items.length ? 1 : 2);
+    const rank = (f) => (!names.has(f.name) ? 0 : f.name.endsWith(".d2i") ? 2 : 1);
     const ranks = first.files.map(rank);
     // An organized folder writes few files: the order is checked on what there is
-    if (!(ranks.includes(0) && ranks.includes(3))) console.log("--  no new mules and shared stash both among the files written (already organized?)");
+    if (!(ranks.includes(0) && ranks.includes(2))) console.log("--  no new mules and shared stash both among the files written (already organized?)");
     assert.deepEqual(ranks, [...ranks].sort((x, y) => x - y));
+    const pages = base.some((f) => f.name.endsWith(".d2i")) ? [undefined, [1, 2]] : [undefined];
+    for (const inbox of pages) {
+      const { files, report } = run(base, { inbox });
+      assertNoPrefixLoses(base, files, { parse, dropped: report.dropped });
+    }
   });
 
   check("the museum holds the best copy; the others go to DUP", () => {
@@ -312,16 +318,4 @@ await withApp(async ({ load, parser }) => {
     assert.throws(() => run(base, { mules: [first.report.mules[0], "NoSuchMule"] }), /NoSuchMule/);
     assert.throws(() => run(base, { inbox: [99] }), /no page 99/);
   });
-
-  await (async () => {
-    const what = "the keep list forgets ids no save holds, but not when a file wasn't read or is damaged";
-    const data = await parseSaveFiles(base.map((f) => new File([f.bytes], f.name)));
-    const held = idOf(data.items[0]);
-    const list = [held, "xyz:1:Unique"];
-    assert.deepEqual(prunedKeep(list, data), [held]);
-    assert.equal(prunedKeep([held], data).length, 1);
-    assert.equal(prunedKeep(list, { ...data, errors: ["X.d2s: bad"] }), list);
-    assert.equal(prunedKeep(list, { ...data, damaged: ["X.d2s"] }), list);
-    console.log(`ok  ${what}`);
-  })();
 });

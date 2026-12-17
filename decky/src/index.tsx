@@ -5,7 +5,7 @@ import { addEventListener, callable, definePlugin, removeEventListener, toaster 
 import { useEffect, useState } from "react";
 import { lastCheck, onCheck, startWatching, stopWatching, text, type Check } from "./watch";
 
-type Status = { saves: number; game: boolean; icons: boolean; running: boolean; extracting: boolean };
+type Status = { saves: number; backups: number; game: boolean; icons: boolean; running: boolean; extracting: boolean };
 const status = callable<[], Status>("status");
 const start = callable<[], string>("start");
 const stop = callable<[], void>("stop");
@@ -16,6 +16,7 @@ const TEXT = {
   stop: text("deckStop"),
   saves: (n: number) => text("deckSaves", n),
   noSaves: text("deckNoSaves"),
+  onlyBackups: (n: number) => text("deckOnlyBackups", n),
   extract: text("deckExtract"),
   again: text("deckAgain"),
   extracting: text("deckExtracting"),
@@ -73,12 +74,12 @@ function Content() {
   return (
     <PanelSection>
       <PanelSectionRow>
-        <div>{info.saves ? TEXT.saves(info.saves) : TEXT.noSaves}</div>
+        <div>{info.saves ? TEXT.saves(info.saves) : info.backups ? TEXT.onlyBackups(info.backups) : TEXT.noSaves}</div>
       </PanelSectionRow>
       <PanelSectionRow>
         <ButtonItem
           layout="below"
-          disabled={!info.saves}
+          disabled={!info.saves && !info.backups}
           onClick={async () => {
             try {
               Navigation.NavigateToExternalWeb(await start());

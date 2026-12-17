@@ -96,7 +96,7 @@ await withApp(async ({ load }) => {
     const good = perFile.get(holder.name);
 
     check("an old save that doesn't read (and doesn't change) stops no alert", () => {
-      const { taken, picks } = takeChange(before, new Map([[holder.name, { mtime: 2, data: good }]]), [], new Map());
+      const { taken, picks } = takeChange(before, new Map([[holder.name, { ctime: 2, data: good }]]), [], new Map());
       assert.deepEqual(taken, [holder.name]);
       assert.equal(picks.length, 1);
       assert.equal(picks[0].r.owner, holder.name.replace(/\.d2s$/, ""));
@@ -104,16 +104,16 @@ await withApp(async ({ load }) => {
 
     check("a changed save that doesn't read keeps its old version, then is taken silently", () => {
       const tries = new Map();
-      const change = new Map([[holder.name, { mtime: 2, data: cut }]]);
+      const change = new Map([[holder.name, { ctime: 2, data: cut }]]);
       for (let i = 1; i < MAX_TRIES; i++) assert.deepEqual(takeChange(before, change, [], tries).taken, []);
       const last = takeChange(before, change, [], tries);
       assert.deepEqual([last.taken, last.picks], [[holder.name], []]);
       assert.equal(tries.size, 0);
-      // a new mtime counts again from one
+      // a new ctime counts again from one
       takeChange(before, change, [], tries);
-      assert.deepEqual(takeChange(before, new Map([[holder.name, { mtime: 3, data: cut }]]), [], tries).taken, []);
+      assert.deepEqual(takeChange(before, new Map([[holder.name, { ctime: 3, data: cut }]]), [], tries).taken, []);
       // a half-written read, then the good one: the pickup alerts once
-      assert.equal(takeChange(before, new Map([[holder.name, { mtime: 4, data: good }]]), [], new Map()).picks.length, 1);
+      assert.equal(takeChange(before, new Map([[holder.name, { ctime: 4, data: good }]]), [], new Map()).picks.length, 1);
     });
 
     check("an item moved between two saves, one caught half written: no alert", () => {
@@ -121,7 +121,7 @@ await withApp(async ({ load }) => {
       const moved = good.items.find((r) => /^[us]:/.test(r.key) && !without.items.some((w) => w.code === r.code && w.seed === r.seed));
       const there = perFile.get(other.name);
       const otherWith = { ...there, items: [...there.items, { ...moved, owner: there.owners[0].name }] };
-      const target = new Map([[holder.name, { mtime: 2, data: without }], [other.name, { mtime: 2, data: otherWith }]]);
+      const target = new Map([[holder.name, { ctime: 2, data: without }], [other.name, { ctime: 2, data: otherWith }]]);
       const saves = new Map(perFile);
       const tries = new Map();
       // as decky/src/watch.js: taken saves get their new version, the rest is reported changed again
@@ -130,7 +130,7 @@ await withApp(async ({ load }) => {
         for (const name of result.taken) saves.set(name, change.get(name).data), target.delete(name);
         return result;
       };
-      const first = look(new Map([...target, [other.name, { mtime: 2, data: cut }]]));
+      const first = look(new Map([...target, [other.name, { ctime: 2, data: cut }]]));
       assert.deepEqual([first.taken, first.picks, first.wait], [[], [], true]);
       const next = look(new Map(target));
       assert.deepEqual([next.taken.length, next.picks], [2, []]);
@@ -138,7 +138,7 @@ await withApp(async ({ load }) => {
 
     check("the next good read of a save taken while it didn't read is silent", () => {
       const broken = new Map([...before, [holder.name, cut]]);
-      const { taken, picks } = takeChange(broken, new Map([[holder.name, { mtime: 5, data: good }]]), [], new Map());
+      const { taken, picks } = takeChange(broken, new Map([[holder.name, { ctime: 5, data: good }]]), [], new Map());
       assert.deepEqual([taken, picks], [[holder.name], []]);
     });
   }

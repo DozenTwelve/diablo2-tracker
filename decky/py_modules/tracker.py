@@ -142,7 +142,7 @@ def game_running():
     """D2R under Proton shows up as a D2R.exe process. pgrep failing is not "not running": writing then
     would race the game, so it raises."""
     code = _run(["pgrep", "-f", "D2R.exe"]).returncode
-    if code > 1:
+    if code not in (0, 1):  # negative: killed by a signal
         raise RuntimeError(f"can't tell whether D2R is running (pgrep exited {code}); nothing was written")
     return code == 0
 
@@ -196,7 +196,7 @@ def write_saves(folder, files, backup_root, delete=(), mules=(), expect=None, re
         if not isinstance(expect, dict):
             raise BadRequest("expect (the hashes of the saves organized) is required")
         pending = _pending(backup_root)
-        if pending and os.path.isdir(os.path.join(backup_root, pending)):
+        if pending:
             raise Interrupted(pending)
         for f in files:
             if not SAVE_NAME.fullmatch(f["name"]):
@@ -215,18 +215,18 @@ def write_saves(folder, files, backup_root, delete=(), mules=(), expect=None, re
         if _hashes(folder) != expect:
             raise SavesChanged("the saves changed since the page read them; nothing was written")
         # A write cut off between two renames (power loss, Decky killed) must leave items on two saves, never on
-        # none: the files that receive items first (new mules, not in the folder yet), then the rewritten ones in
-        # the page's order (organizeFiles: those holding items before those only emptied; applyLoadoutFiles: the mules
-        # receiving what comes off, the character, then those giving it pieces), the shared stash (only ever emptied)
-        # last. Sorted here too, so a page sending another order can't undo it.
-        # A name may come twice (applyLoadoutFiles writes a mule twice): the sort is stable, so its versions stay in
-        # the page's order and the last one is what the folder ends up with.
-        # ponytail: layout mules trading items with each other can still lose one when cut between them; the
-        # backup (PENDING) is the way back then
+        # none: new mules first (they only receive), then the rewritten saves in the page's order (writeOrder in
+        # src/lib/organize.js: each after the ones receiving what it gives), the shared stash (only ever emptied) last.
+        # Sorted here too, so a page sending another order can't undo that much.
+        # A name may come twice (a save giving and receiving is first written holding both): the sort is stable, so its
+        # versions stay in the page's order and the last one is what the folder ends up with.
         files = sorted(files, key=lambda f: (os.path.exists(os.path.join(folder, f["name"])), f["name"].lower().endswith(".d2i")))
         backup = _backup(folder, backup_root, {"reason": reason})
         if game_running():  # started while the backup was copied
             raise GameRunning("D2R is running; quit the game first")
+        # Copying and syncing took a while, and another program (cloud sync...) may have written a save meanwhile
+        if _hashes(backup) != expect or _hashes(folder) != expect:
+            raise SavesChanged("the saves changed while they were backed up; nothing was written")
         _mark(backup_root, backup)
         try:
             _write(folder, files)
@@ -294,12 +294,22 @@ def _same_saves(a, b):
     return names == _saves_in(b) and all(read(os.path.join(a, n)) == read(os.path.join(b, n)) for n in names)
 
 
+def _sync_dir(path):
+    """Make the names in a folder (a file or folder just renamed there) survive a power cut."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _json_to(path, data):
     with open(path + ".tmp", "w") as f:
         json.dump(data, f)
         f.flush()
         os.fsync(f.fileno())
     os.replace(path + ".tmp", path)
+    _sync_dir(os.path.dirname(path))
 
 
 def _info(backup_root, name):
@@ -333,20 +343,22 @@ def _backup(folder, backup_root, about):
     If one of this folder's backups already holds these same saves, that one becomes the newest, renamed and
     relabelled, instead of a second copy: going back and forth doesn't pile up backups, and the undo point is
     always the newest. A new one is copied under a .partial name and renamed once complete and on disk, so a copy
-    cut short (disk full) is never listed, nor restored over the saves."""
+    cut short (disk full) is never listed, nor restored over the saves. Its name is on disk too when this returns."""
     os.makedirs(backup_root, exist_ok=True)
     for n in os.listdir(backup_root):  # copies cut short by a power cut; under the lock, so none is in progress
         if n.endswith(".partial"):
             shutil.rmtree(os.path.join(backup_root, n), ignore_errors=True)
     about = {**about, "folder": os.path.realpath(folder), "seq": _next_seq(backup_root)}
     # Only this plugin's backups of this folder (older versions' don't say whose they are), never its oldest:
-    # renamed newest, it would lose its place as the saves before the plugin first wrote
+    # renamed newest, it would lose its place as the saves before the plugin first wrote. Nor the interrupted one:
+    # PENDING names it
     for b in _ours(backup_root, folder)[:-1]:
-        if _same_saves(folder, os.path.join(backup_root, b["name"])):
+        if not b.get("interrupted") and _same_saves(folder, os.path.join(backup_root, b["name"])):
             backup = os.path.join(backup_root, _new_name(backup_root))
             kept = {"interrupted": True} if _info(backup_root, b["name"]).get("interrupted") else {}
             os.rename(os.path.join(backup_root, b["name"]), backup)
             _json_to(os.path.join(backup, ABOUT), {**about, **kept})
+            _sync_dir(backup_root)
             return backup
     backup = os.path.join(backup_root, _new_name(backup_root))
     try:
@@ -360,16 +372,26 @@ def _backup(folder, backup_root, about):
         shutil.rmtree(backup + ".partial", ignore_errors=True)
         raise
     os.rename(backup + ".partial", backup)
+    _sync_dir(backup_root)
     return backup
+
+
+def _contents(path):
+    """A file's bytes, None when it is gone."""
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
 
 
 def _put_back(folder, backup):
     """Make the save folder's saves (and the files beside them) those of the backup; settings, loot filters and
     folders the player keeps in it are left alone. Each file goes next to its target and is renamed over it, so a
-    full disk can't leave a save half written."""
-    for name in os.listdir(folder):
-        if SAVE_FILE.fullmatch(name) and os.path.isfile(os.path.join(folder, name)) and not os.path.exists(os.path.join(backup, name)):
-            os.remove(os.path.join(folder, name))
+    full disk can't leave a save half written. What the backup doesn't have is deleted last: cut off before that, the
+    folder still holds characters. Told before copying: a save another program adds or changes meanwhile is in no
+    backup, and stays."""
+    gone = {n: _contents(os.path.join(folder, n)) for n in _saves_in(folder) if not os.path.exists(os.path.join(backup, n))}
     for name in os.listdir(backup):
         if SAVE_FILE.fullmatch(name) and not name.endswith(".tmp") and os.path.isfile(os.path.join(backup, name)):
             target = os.path.join(folder, name)
@@ -382,12 +404,24 @@ def _put_back(folder, backup):
                 if os.path.exists(target + ".tmp"):
                     os.remove(target + ".tmp")
                 raise
+    for name, was in gone.items():
+        # None: gone by itself (a .tmp a write cut off left went with the copying above)
+        if was is not None and _contents(os.path.join(folder, name)) == was:
+            try:
+                os.remove(os.path.join(folder, name))
+            except FileNotFoundError:  # taken away just now
+                pass
     os.sync()
 
 
 # An operation cut off (power, a killed process) leaves PENDING behind: the backup it names is the way back,
-# listed as interrupted and never pruned. Writes are refused until it is restored or dismissed; a restore of
-# another backup or a dismiss records "interrupted" in the backup's own ABOUT first, so it is still never pruned.
+# listed as interrupted, never pruned nor deleted. Writes are refused until a restore completes or it is dismissed;
+# a restore started meanwhile leaves PENDING as it is (what it backs up is the half-written folder, no way back). A
+# completed restore of another backup or a dismiss records "interrupted" in the backup's own ABOUT first, so it is
+# still never pruned.
+UNREADABLE = "unreadable"  # _pending's answer for a PENDING that doesn't name a backup: something was cut off all the same
+
+
 def _mark(backup_root, backup):
     _json_to(os.path.join(backup_root, PENDING), {"backup": os.path.basename(backup)})
 
@@ -400,12 +434,15 @@ def _unmark(backup_root):
 
 
 def _pending(backup_root):
+    """The backup an operation cut off left to restore (it may be gone), UNREADABLE, or None without one."""
     try:
         with open(os.path.join(backup_root, PENDING)) as f:
             name = json.load(f).get("backup")
-    except (OSError, ValueError, AttributeError):
+    except FileNotFoundError:
         return None
-    return name if isinstance(name, str) and BACKUP_NAME.fullmatch(name) else None  # a backup's name, never a path
+    except (OSError, ValueError, AttributeError):
+        return UNREADABLE
+    return name if isinstance(name, str) and BACKUP_NAME.fullmatch(name) else UNREADABLE  # a backup's name, never a path
 
 
 def _keep_pending(backup_root):
@@ -425,10 +462,12 @@ def dismiss_interrupted(backup_root, name):
         _unmark(backup_root)
 
 
-def _undo(folder, backup_root, backup, error):
+def _undo(folder, backup_root, backup, error, pending=None):
+    """pending: what was cut off before this operation, and still is once this one is undone."""
     try:
         _put_back(folder, backup)
-        _unmark(backup_root)
+        if not pending:
+            _unmark(backup_root)
         restored = "the save folder is back as it was"
     except Exception:
         restored = "restoring failed"
@@ -500,24 +539,29 @@ def restore_backup(folder, backup_root, name):
             if _pending(backup_root) == name:
                 _unmark(backup_root)  # cut off before anything was written: nothing to go back to
             return None  # the saves are that backup already: nothing to do
-        if _pending(backup_root) != name:
-            _keep_pending(backup_root)  # restoring another one: _mark below takes PENDING from the interrupted one
+        pending = _pending(backup_root)
+        if pending and pending != name:
+            _keep_pending(backup_root)  # another one is restored: the interrupted one is kept for good all the same
         backup = _backup(folder, backup_root, {"reason": "restore", "from": name})
         if game_running():
             raise GameRunning("D2R is running; quit the game first")
-        _mark(backup_root, backup)
+        if not pending:
+            # Into a folder without characters (a restore refuses a backup of one): the way back is the one put back
+            _mark(backup_root, backup if any(n.endswith(".d2s") for n in _saves_in(backup)) else source)
         try:
             _put_back(folder, source)
         except Exception as e:
-            _undo(folder, backup_root, backup, e)
+            _undo(folder, backup_root, backup, e, pending)
         _unmark(backup_root)
         _prune(backup_root, folder, keep={os.path.basename(backup), name})
         return backup
 
 
 def delete_backup(backup_root, name, folder=None):
-    """Delete one of the folder's backups. Only names from the listing, never a path."""
+    """Delete one of the folder's backups. Only names from the listing, never a path, nor the interrupted one."""
     with _lock:
+        if _pending(backup_root) == name:
+            raise ValueError(f"backup {name} is the way back from a write that was cut off; restore it or dismiss that first")
         if not any(b["name"] == name for b in list_backups(backup_root, folder)):
             raise ValueError(f"no such backup: {name}")
         _rmtree(os.path.join(backup_root, name))
@@ -578,7 +622,8 @@ def write_loadouts(path, doc):
 class Handler(SimpleHTTPRequestHandler):
     """GET /api/saves: save file names; /api/saves/<name>: one save; /items/<x>.webp: an icon (PNG);
     anything else: the web app, index.html for unknown paths (the app routes on the client).
-    /api/backups: the plugin's backups (list_backups); /api/loadouts: the saved loadouts (read_loadouts).
+    /api/backups: the plugin's backups (list_backups); /api/interrupted: the one to restore or dismiss first, even when
+    it is not in that list (_pending); /api/loadouts: the saved loadouts (read_loadouts).
     POST /api/write: organized saves to write and characters to delete (write_saves); /api/restore: a backup to put
     back (restore_backup); /api/delete-backup: a backup to delete (delete_backup); /api/dismiss: go on without
     restoring the interrupted backup (dismiss_interrupted); /api/loadouts: the loadouts document to keep
@@ -621,6 +666,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_bytes(json.dumps(list_saves(self.save_folder())).encode(), "application/json")
         if path == "/api/backups":
             return self.send_bytes(json.dumps(list_backups(self.backup_dir, self.save_folder())).encode(), "application/json")
+        if path == "/api/interrupted":
+            return self.send_bytes(json.dumps({"backup": _pending(self.backup_dir)}).encode(), "application/json")
         if path == "/api/loadouts":
             try:
                 return self.send_bytes(json.dumps(read_loadouts(self.loadouts_file)).encode(), "application/json")

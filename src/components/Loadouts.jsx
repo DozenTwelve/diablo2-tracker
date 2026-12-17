@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { imageOf, labelOf } from "../lib/gameData";
 import { SLOT_OF } from "../lib/builds";
 import { deckLoadouts, deckSaveFiles, hashes, saveDeckLoadouts, toBase64, writeDeck } from "../lib/deck";
-import { ownerLabel, placeLabel, roleOf } from "../lib/inventory";
+import { ownerLabel, placeLabel } from "../lib/inventory";
 import { t } from "../lib/i18n";
 import { applyLoadoutFiles, loadoutIds, loadoutOf, whereIs } from "../lib/loadouts";
 import { byMuleName, sameBytes } from "../lib/organize";
@@ -97,15 +97,14 @@ const readFiles = async () => {
 // Putting a loadout on (applyLoadoutFiles): a preview from the saves as they are now, where the player may untick a
 // piece to leave it where it is, then a confirmed write through the plugin, as organizing writes (backed up first,
 // only if the saves are still the ones previewed, never while D2R runs). keep: the player's keep list and every saved
-// loadout's pieces: organizing the mules again never puts one in TRASH.
+// loadout's pieces: organizing the mules again never puts one in TRASH. Render it with a key made from the loadout: one
+// changed while its preview is open is another loadout, and the preview goes.
 // children: the pieces list, hidden while the preview shows them instead
-function Apply({ loadout, saveData, roles, keep, onWritten, lang, children }) {
+function Apply({ loadout, roles, keep, onWritten, lang, children }) {
   const [state, setState] = useState(null); // { files, wasm, leave, plan?, error?, message?, confirm?, busy?, interrupted?, backup? }
-  const owner = saveData.owners.find((o) => o.name === loadout.character);
-  const mules = saveData.owners.filter((o) => o.cls && o.mode === owner.mode && roleOf(o, roles) === "mule").map((o) => o.name);
   const plan = (s) => {
     try {
-      return { ...s, plan: applyLoadoutFiles(s.files, s.wasm, loadout, { mules, keep, leave: s.leave }), error: undefined };
+      return { ...s, plan: applyLoadoutFiles(s.files, s.wasm, loadout, { roles, keep, leave: s.leave }), error: undefined };
     } catch (e) {
       return { ...s, plan: undefined, error: e };
     }
@@ -130,7 +129,7 @@ function Apply({ loadout, saveData, roles, keep, onWritten, lang, children }) {
       const now = await readFiles();
       const same = now.files.length === state.files.length && now.files.every((f) => state.files.some((o) => o.name === f.name && sameBytes(o.bytes, f.bytes)));
       if (!same) return await again(state, t("savesChanged", lang));
-      const done = applyLoadoutFiles(state.files, state.wasm, loadout, { mules, keep, leave: state.leave });
+      const done = state.plan; // exactly what was previewed
       const response = await writeDeck({
         files: done.files.map((f) => ({ name: f.name, template: f.template, data: toBase64(f.bytes) })),
         delete: [],
@@ -153,8 +152,8 @@ function Apply({ loadout, saveData, roles, keep, onWritten, lang, children }) {
   };
 
   const kindOf = (name, place) => {
-    const o = saveData.owners.find((o) => o.name === name);
-    return place === "corpse" || place === "golem" ? place : name === loadout.character ? "self" : o?.cls && roleOf(o, roles) === "main" ? "main" : "mule";
+    if (place === "corpse" || place === "golem") return place;
+    return name === loadout.character ? "self" : place.startsWith("shared") || state.plan.mules.includes(name) ? "mule" : "main";
   };
   const from = (f) => whereText({ kind: kindOf(f.owner, f.place), ...f }, lang);
   const report = state?.plan?.report;
@@ -314,6 +313,7 @@ export default function Loadouts({ owner, saveData, keep, onWritten, lang }) {
   const wornNow = async () => {
     const now = await parseSaveFiles(await deckSaveFiles());
     const bad = [...now.errors, ...now.damaged].filter((e) => e.startsWith(`${owner.name}.d2s`));
+    if (now.owners.find((o) => o.name === owner.name)?.dead) throw new Error(t("loadoutsDead", lang));
     if (bad.length || !now.owners.some((o) => o.name === owner.name)) throw new Error(bad.join(", ") || `no character ${owner.name}`);
     return loadoutOf(now, owner.name);
   };
@@ -346,7 +346,8 @@ export default function Loadouts({ owner, saveData, keep, onWritten, lang }) {
       </div>
       <p className="text-sm gothic-text-muted">{t("loadoutsAbout", lang)}</p>
       {state.error && <p className="text-red-400">{t("loadoutsFailed", lang, state.error)}</p>}
-      {doc && (
+      {owner.dead && <p className="text-sm text-red-400">{t("loadoutsDead", lang)}</p>}
+      {doc && !owner.dead && (
         <form
           className="flex flex-wrap items-center gap-3"
           onSubmit={(e) => {
@@ -416,9 +417,11 @@ export default function Loadouts({ owner, saveData, keep, onWritten, lang }) {
                   </ConfirmButton>
                 ) : (
                   <>
-                    <button className="text-sm gothic-text-muted" onClick={() => setState({ confirm: { id: l.id, at: Date.now(), kind: "overwrite" } })}>
-                      {t("overwriteLoadout", lang)}
-                    </button>
+                    {!owner.dead && (
+                      <button className="text-sm gothic-text-muted" onClick={() => setState({ confirm: { id: l.id, at: Date.now(), kind: "overwrite" } })}>
+                        {t("overwriteLoadout", lang)}
+                      </button>
+                    )}
                     <button className="text-sm gothic-text-muted" onClick={() => setState({ confirm: { id: l.id, at: Date.now(), kind: "delete" } })}>
                       {t("deleteBackup", lang)}
                     </button>
@@ -427,7 +430,7 @@ export default function Loadouts({ owner, saveData, keep, onWritten, lang }) {
               </>
             )}
           </div>
-          {mercUnknown(l) && (
+          {mercUnknown(l) && !owner.dead && (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
               <p className="text-sm text-red-400 max-w-prose">{t("loadoutResaveAbout", lang)}</p>
               <button className="gothic-btn gothic-btn-small" disabled={state.busy} onClick={() => resave(l)}>
@@ -435,7 +438,7 @@ export default function Loadouts({ owner, saveData, keep, onWritten, lang }) {
               </button>
             </div>
           )}
-          <Apply loadout={l} saveData={saveData} roles={roles} keep={[...keep, ...loadoutIds(doc)]} onWritten={onWritten} lang={lang}>
+          <Apply key={JSON.stringify(l)} loadout={l} roles={roles} keep={[...keep, ...loadoutIds(doc)]} onWritten={onWritten} lang={lang}>
             <Pieces loadout={l} saveData={saveData} roles={roles} lang={lang} />
           </Apply>
         </div>

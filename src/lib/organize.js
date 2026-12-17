@@ -327,34 +327,37 @@ export const filesOfCharacter = (name, fileNames) =>
 
 // This mode's TRASH mules, for the player to delete after organizing: [{ name, items, refused? }] in name order.
 // Never a dead hardcore hero, as in mulesOf: organizing never filled it, so what it holds isn't junk it was given.
-// refused ("level" | "gold" | "corpse" | "charm" | "kept"): not a mule organizing made (its own level, gold, or items it
-// can't see on a corpse or in an Iron Golem), so it is never deleted with the junk; "charm": it holds a charm or jewel,
+// refused ("damaged" | "level" | "main" | "gold" | "corpse" | "charm" | "kept"): not a mule organizing made (its own level,
+// gold, or items it can't see on a corpse or in an Iron Golem), so it is never deleted with the junk; "damaged": a save marked
+// damaged (it doesn't write back byte for byte: what it holds can't be told); "main": not among mules, the names of the
+// characters that are mules by the player's choice, as organize takes them; "charm": it holds a charm or jewel,
 // which organizing no longer puts in TRASH (an older run did); "kept": it holds a copy the player said is not junk (keep:
 // idOf ids, as organize takes them). Organizing again moves either out.
 const isTrashMule = (name, mode) => {
   const mule = muleGroupOf(name);
   return mule?.group === "TRASH" && mule.prefix === modePrefix(mode);
 };
-export const trashMules = (saves, mode, keep = []) =>
+export const trashMules = (saves, mode, keep = [], mules) =>
   saves
     .filter((s) => s.ext === "d2s" && isTrashMule(s.name, mode) && modeOfCharacter(s.json) === mode && !deadHardcore(s.json))
     .sort((a, b) => byMuleName(a.name, b.name))
-    .map(({ name, json }) => ({
-      name,
-      items: [...json.items, ...(json.merc_items?.items ?? [])],
-      refused:
-        json.character.level > 1
-          ? "level"
-          : goldOf(json)
-            ? "gold"
-            : json.corpses?.some((c) => c.items.length) || json.iron_golem?.golem_item
-              ? "corpse"
-              : json.items.some((i) => isCharmOrJewel(codeOfNumber(i.code)))
-                ? "charm"
-                : [...json.items, ...(json.merc_items?.items ?? [])].some((i) => keep.includes(idOf(i, codeOfNumber(i.code))))
-                  ? "kept"
-                  : undefined,
-    }));
+    .map(({ name, json, damaged }) => ({ name, items: itemsIn(json, "d2s"), refused: damaged ? "damaged" : trashRefusal(name, json, keep, mules) }));
+function trashRefusal(name, json, keep, mules) {
+  if (json.character.level > 1) return "level";
+  if (mules && !mules.includes(name)) return "main";
+  if (goldOf(json)) return "gold";
+  if (json.corpses?.some((c) => c.items.length) || json.iron_golem?.golem_item) return "corpse";
+  if (json.items.some((i) => isCharmOrJewel(codeOfNumber(i.code)))) return "charm";
+  if (itemsIn(json, "d2s").some((i) => keep.includes(idOf(i, codeOfNumber(i.code))))) return "kept";
+}
+
+// The mode's shared stash, or undefined. Two files of one mode (with and without V2, say an older game's left behind) stop
+// the run: which one the game reads can't be told, and both would be emptied
+export function stashOf(saves, mode) {
+  const found = saves.filter((s) => s.ext === "d2i" && modeOfStash(s.name) === mode);
+  if (found.length > 1) throw new Error(`two shared stash files of one game mode, ${found.map((s) => `${s.name}.d2i`).join(" and ")}: move the one the game doesn't use out of the save folder`);
+  return found[0];
+}
 
 // saves: [{ name, ext: "d2s" | "d2i", json }]; options: { mode, mules: names, inbox: shared stash page numbers, keep: idOf
 //   ids of copies the player said are not junk: never to TRASH, they stay in DUP; extra: [{ item, from }] items from
@@ -374,6 +377,7 @@ export function organize(saves, { mode = "SoftCore:Modern", mules: names, inbox,
     if (seen.has(key)) throw new Error(`two saves named ${s.name}.${s.ext} apart from upper and lower case: keep one`);
     seen.add(key);
   }
+  const stash = stashOf(saves, mode);
   const mules = mulesOf(saves, mode, names).sort((a, b) => byMuleName(a.name, b.name));
   const named = (n) => saves.some((s) => s.ext === "d2s" && modeOfCharacter(s.json) === mode && s.name.toLowerCase() === n.toLowerCase());
   const unknown = names?.filter((n) => !named(n)) ?? [];
@@ -404,15 +408,15 @@ export function organize(saves, { mode = "SoftCore:Modern", mules: names, inbox,
     if (merc.length) json.merc_items = { ...s.json.merc_items, items: [] };
     out.set(s.name.toLowerCase(), { ...s, json });
   }
-  for (const s of saves.filter((s) => s.ext === "d2i" && modeOfStash(s.name) === mode)) {
-    const missing = inbox?.filter((n) => s.json[n - 1]?.tab_type !== "Normal") ?? [];
-    if (missing.length) throw new Error(`${s.name} has no page ${missing.join(", ")} to empty`);
-    const tabs = s.json.map((tab, i) => {
+  if (stash) {
+    const missing = inbox?.filter((n) => stash.json[n - 1]?.tab_type !== "Normal") ?? [];
+    if (missing.length) throw new Error(`${stash.name} has no page ${missing.join(", ")} to empty`);
+    const tabs = stash.json.map((tab, i) => {
       if (tab.tab_type !== "Normal" || (inbox && !inbox.includes(i + 1))) return tab;
-      source.push(...tab.items.map((item) => ({ item, from: `${s.name} ${i + 1}`, stash: true })));
+      source.push(...tab.items.map((item) => ({ item, from: `${stash.name} ${i + 1}`, stash: true })));
       return { ...tab, items: [] };
     });
-    out.set(s.name.toLowerCase(), { ...s, json: tabs });
+    out.set(stash.name.toLowerCase(), { ...stash, json: tabs });
   }
 
   const namePrefix = modePrefix(mode);
@@ -528,7 +532,8 @@ export function muleTimes(times, mules) {
 // once (only starting kit is dropped), gold stays, and every written character holds only stored items, inside its stash
 // (10x10) or inventory (10x4), not overlapping. Throws when a check fails or a save would not round-trip.
 // files: [{ name: "Zanna.d2s", bytes }]; wasm: the parser (parseD2s, parseD2i, writeD2s, writeD2i); options as organize()
-// -> { files: [{ name, bytes, template? }] (only saves whose bytes change), saves (as read), report }
+// -> { files: [{ name, bytes, template? }] (only saves whose bytes change, in the order to write them; one may come
+//   twice, the last as it ends up, see writeOrder), saves (as read), report }
 // The saves among files, parsed, each checked to come back byte for byte from its JSON (JavaScript numbers can't hold
 // every 64-bit value): { saves: [{ name, ext, json }], parse(ext, bytes), write(ext, json) }. Throws for one that doesn't.
 export function readSaves(files, wasm) {
@@ -540,12 +545,111 @@ export function readSaves(files, wasm) {
     .map((f) => {
       const save = { name: f.name.slice(0, -4), ext: f.name.slice(-3) };
       save.json = parse(save.ext, f.bytes);
-      if (!sameBytes(write(save.ext, save.json), f.bytes)) throw new Error(`${f.name} does not round-trip, not touching it`);
+      if (!roundTrips(save, f.bytes, wasm)) throw new Error(`${f.name} does not round-trip, not touching it`);
       return save;
     });
   return { saves, parse, write };
 }
+// Whether a save read from bytes ({ ext, json }) is written back as those bytes
+export function roundTrips({ ext, json }, bytes, wasm) {
+  try {
+    return sameBytes((ext === "d2s" ? wasm.writeD2s : wasm.writeD2i)(JSON.stringify(json)), bytes);
+  } catch {
+    return false;
+  }
+}
 export const sameBytes = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+// The written saves in the order to write them, so a write cut off between two files leaves every item on a save (twice
+// at worst, never on none): a save that gives an item is written only once every save receiving one like it is. Where two
+// saves give each other (two mules trading items, a mule giving a loadout's piece and receiving what comes off), one is
+// written twice: first holding both what it receives and still what it gives, at the end as it ends up. New mules first,
+// the shared stash (it only gives) last, as write_saves (decky/py_modules/tracker.py) sorts them too, keeping this order
+// within, and writing a save that comes twice twice.
+// handed: [{ name, bytes, template? }]; input, written: Map(file name -> json) before and after; write: as readSaves
+// gives it; last: the name of the save to hold both only when no other can
+export function writeOrder(handed, input, written, write, last) {
+  const isNew = (f) => !input.has(f.name);
+  const losses = new Map();
+  const gains = new Map();
+  for (const f of handed) {
+    const was = countItems(isNew(f) ? [] : itemsIn(input.get(f.name), f.name.slice(-3)));
+    const now = countItems(itemsIn(written.get(f.name), f.name.slice(-3)));
+    losses.set(f.name, [...was.keys()].filter((fp) => (now.get(fp) ?? 0) < was.get(fp)));
+    gains.set(f.name, new Map([...now].map(([fp, n]) => [fp, n - (was.get(fp) ?? 0)]).filter(([, n]) => n > 0)));
+  }
+  // The saves receiving what each gives
+  const to = new Map(handed.map((f) => [f.name, handed.filter((g) => losses.get(f.name).some((fp) => gains.get(g.name).has(fp))).map((g) => g.name)]));
+  const order = [];
+  const received = new Set();
+  // The saves not written yet that a save waits for: the receivers of what it gives, theirs, and so on
+  const waitsFor = (f) => {
+    const found = new Set(to.get(f.name).filter((n) => !received.has(n)));
+    for (const name of found) for (const n of to.get(name)) if (!received.has(n)) found.add(n);
+    return found;
+  };
+  for (let left = [...handed]; left.length; ) {
+    let f = left.find((f) => to.get(f.name).every((n) => received.has(n)));
+    if (!f) {
+      // Only saves giving each other are held up by themselves; first those that wait for no others
+      const stuck = left
+        .map((f) => ({ f, waits: waitsFor(f) }))
+        .filter(({ f, waits }) => waits.has(f.name))
+        .sort((a, b) => (a.f.name === last) - (b.f.name === last) || a.waits.size - b.waits.size)
+        .map(({ f }) => f);
+      const waited = new Map();
+      for (const g of handed) if (!received.has(g.name)) for (const [fp, n] of gains.get(g.name)) waited.set(fp, (waited.get(fp) ?? 0) + n);
+      let first;
+      const both = stuck.find((f) => (first = holdingBoth(input.get(f.name), written.get(f.name), waited)));
+      if (both) {
+        order.push({ name: both.name, bytes: write("d2s", first) });
+        received.add(both.name);
+        continue;
+      }
+      // ponytail: stuck with no save that has room to hold both (all of them full): written as it ends up, what it gives
+      // is then on no save until its receiver is written; the backup (PENDING) is the way back
+      f = stuck[0];
+    }
+    order.push(f);
+    received.add(f.name);
+    left = left.filter((g) => g !== f);
+  }
+  const late = (f) => (isNew(f) ? 0 : f.name.endsWith(".d2i") ? 2 : 1);
+  return order.sort((a, b) => late(a) - late(b));
+}
+
+// A save's items (a shared stash's on every page), and how many there are of each, told by everything but the position
+export const itemsIn = (json, ext) => (ext === "d2s" ? [...json.items, ...(json.merc_items?.items ?? [])] : json.flatMap((tab) => tab.items));
+const fingerprint = (item) => JSON.stringify({ ...item, position: undefined });
+export function countItems(list) {
+  const counts = new Map();
+  for (const f of list.map(fingerprint)) counts.set(f, (counts.get(f) ?? 0) + 1);
+  return counts;
+}
+
+// A save as it ends up (json) holding still what it gives (was's items not in json) to saves not written yet (waited: how
+// many of each those receive), at free spots of its stash and inventory; null without room for them
+function holdingBoth(was, json, waited) {
+  const now = countItems(itemsIn(json, "d2s"));
+  const wanted = new Map(waited);
+  // One of the item less in counts, if there is one
+  const take = (counts, fp) => counts.get(fp) > 0 && Boolean(counts.set(fp, counts.get(fp) - 1));
+  const give = itemsIn(was, "d2s").filter((i) => !take(now, fingerprint(i)) && take(wanted, fingerprint(i)));
+  const grids = emptyMule();
+  for (const { code, position: p } of json.items.filter((i) => i.position.mode === "Stored")) {
+    const grid = grids.find((g) => g.page === p.store_page);
+    const { w, h } = items[codeOfNumber(code)];
+    if (grid) for (let x = 0; x < w; x++) for (let y = 0; y < h; y++) grid.used[p.inv_y + y][p.inv_x + x] = true;
+  }
+  const more = [];
+  for (const item of give) {
+    const { w, h } = items[codeOfNumber(item.code)];
+    const spot = place(grids, w, h);
+    if (!spot) return null;
+    more.push(moveTo(item, spot));
+  }
+  return { ...json, items: [...json.items, ...more] };
+}
 
 export function organizeFiles(files, wasm, options) {
   const { saves, parse, write } = readSaves(files, wasm);
@@ -557,7 +661,6 @@ export function organizeFiles(files, wasm, options) {
 
   // Items without their position: before (the emptied characters and the emptied shared pages, as read) minus
   // the dropped starting kit must equal after (every written save)
-  const fingerprint = (item) => JSON.stringify({ ...item, position: undefined });
   const held = (json, ext, pages) =>
     ext === "d2s"
       ? [...json.items, ...(json.merc_items?.items ?? [])]
@@ -607,11 +710,7 @@ export function organizeFiles(files, wasm, options) {
         }
     }
   }
-  // In the order to write them (the plugin sorts the same way, write_saves in decky/py_modules/tracker.py): a
-  // write cut off between two files leaves items on two saves, never on none. New mules first, then rewritten
-  // saves that hold items, then emptied ones, the shared stash (only ever emptied) last.
-  const rank = (f) => (!input.has(f.name) ? 0 : f.name.endsWith(".d2i") ? 3 : held(written.get(f.name), "d2s").length ? 1 : 2);
   // A save that comes out as it went in is not handed back: rewriting it would only make it look newly played
   const handed = out.filter((f) => !(input.has(f.name) && equal(input.get(f.name), f.bytes)));
-  return { files: handed.sort((a, b) => rank(a) - rank(b)), saves, report };
+  return { files: writeOrder(handed, new Map(saves.map((s) => [`${s.name}.${s.ext}`, s.json])), written, write), saves, report };
 }

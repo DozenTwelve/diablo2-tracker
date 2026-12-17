@@ -75,7 +75,7 @@ await withApp(async ({ load, parser }) => {
   try {
     // Every file keeps the time of the one it replaces, a new mule its template's: D2R lists characters by it
     const keepTime = (to, from) => existsSync(from) && utimesSync(to, statSync(from).atime, statSync(from).mtime);
-    // Characters to delete are not written: delete.txt lists them
+    // Characters to delete are not written: delete.txt lists them. A save that comes twice ends up as its last version
     for (const f of changed.filter((f) => !doomed.some((n) => `${n}.d2s` === f.name))) {
       writeFileSync(join(partial, f.name), f.bytes);
       keepTime(join(partial, f.name), join(dir, existsSync(join(dir, f.name)) ? f.name : `${f.template}.d2s`));
@@ -115,5 +115,5 @@ await withApp(async ({ load, parser }) => {
     rmSync(partial, { recursive: true, force: true });
     throw e;
   }
-  console.log(`check passed, ${changed.length} saves changed; written with every mule (dated below the other characters) to ${outDir}`);
+  console.log(`check passed, ${new Set(changed.map((f) => f.name)).size} saves changed; written with every mule (dated below the other characters) to ${outDir}`);
 });
